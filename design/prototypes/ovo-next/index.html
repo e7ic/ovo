@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>OVO 产品重构方案</title>
+<meta name="claude:search" content="OVO 产品重构方案：一个可操作的 macOS 菜单栏原型，加上产品方案说明。可以在模拟桌面上启动开发服务、一键添加本地 HTTPS 地址、处理端口冲突和首次设置，下面是新旧流程对比、关键决定、取舍与实施路线。紫色双面板界面，也可称为本地域名工具原型、product redesign proposal。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css"></head><body>
+<header class="w top"><h1>服务一启动，地址就在那里</h1>
+<p>OVO 不再让你配置“规则”。它认出你正在运行的项目，点一下就给它一个稳定的 HTTPS 地址。系统只设置一次，之后不再要密码。</p></header>
+
+<section class="stage" aria-label="可操作原型">
+<div class="bar"><div class="w"><span>可操作原型 · 示例数据，不会改动你的电脑</span>
+<button data-scene="daily">日常使用</button><button data-scene="first">首次使用</button><button data-scene="conflict">出问题时</button></div></div>
+<div class="w desk" id="desk">
+<div class="left"><div class="win web" id="web"></div><div class="win term" id="term"></div></div>
+<div class="panel main" id="main"></div>
+<div class="panel detail" id="detail" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="dlg" id="dlg" hidden></div>
+</div>
+<p class="w note">试试：在面板里添加 shop-admin；在终端把 studio“换端口”或停掉，看浏览器和面板怎么变；再启动它。</p>
+</section>
+
+<section class="band"><div class="w"><h2>加第二个地址，从 8 步减到 3 步</h2>
+<p class="lead">现在每加一个域名都要改一次系统 Hosts，所以每次都要密码，网关也要重启，其他地址跟着断一下。问题出在产品模型，光改界面解决不了。</p>
+<div class="steps"><div><h3><b>8</b>现在</h3><ol><li>打开面板</li><li>点“添加站点”</li><li>填服务地址</li><li>填名称</li><li>点“创建并打开”</li><li class="x">点“配置并启动”</li><li class="x">输入密码</li><li>打开站点</li></ol></div>
+<div class="new"><h3><b>3</b>新版</h3><ol><li>打开面板</li><li>在发现的服务上点“添加”</li><li>打开地址</li></ol></div></div></div></section>
+
+<section class="band t"><div class="w"><h2>五个决定</h2>
+<ul class="dec">
+<li><img src="icons/terminal.png" alt=""><h3>从“填规则”改成“认出项目”</h3><div><p>OVO 列出你正在运行的开发服务，用项目文件夹名起好域名。你不用改启动命令，也不用记端口。</p><p><b>边界：</b>只看你自己启动的进程，不主动请求它们，也不读项目文件。Docker 里的服务认不出项目名，需要手动起名。</p></div></li>
+<li><img src="icons/link.png" alt=""><h3>地址跟着项目走，不跟端口走</h3><div><p>Vite 从 5173 换到 5174，地址照样能用。需要时可以改成固定端口。</p><p><b>边界：</b>同一个项目同时开着几个端口时，OVO 会问你连哪个，不会自己猜。</p></div></li>
+<li><img src="icons/lock.png" alt=""><h3>系统只设置一次</h3><div><p>让整个 .test 域名指向本机，之后新增、改名、暂停、删除都不再要密码。证书更新时，已经打开的连接不断。</p><p><b>边界：</b>首次设置仍有两次系统确认：管理员密码和证书信任。像 local.zjzw.cn 这样的自定义域名继续写 Hosts，每次需要一次密码。</p></div></li>
+<li><img src="icons/globe.png" alt=""><h3>服务没启动，地址也有回应</h3><div><p>浏览器显示“在等你的服务”，启动后自动打开。现在的代码在这种情况下很可能一直转圈。</p><p><b>边界：</b>这个页面只说明情况，不提供恢复按钮，避免别的网页借它控制 OVO。</p></div></li>
+<li><img src="icons/gateway.png" alt=""><h3>五个系统概念合成一页“这台 Mac”</h3><div><p>网关、HTTPS、本机接入、Hosts、端口服务不再各占一页。正常时不打扰，出问题时首页只说一件事和怎么处理。</p><p><b>新增：</b>一键完全移除，并逐项列出会移除什么。</p></div></li>
+</ul></div></section>
+
+<section class="band"><div class="w"><h2>留下什么，拿掉什么</h2><div class="cut">
+<div><h3>保留</h3><ul><li>紫色双面板、12 pt 间隔、只用淡入淡出</li><li>现有整套多色图标</li><li>草稿保留、Esc 收起、⌘N / ⌘F / ⌘S</li><li>网关、证书和授权流程的现有代码</li></ul></div>
+<div><h3>拿掉</h3><ul><li>HTTPS 开关：所有地址默认 HTTPS</li><li>全局“覆盖 CORS”开关</li><li>“连接检查”三行清单，改为一句状态</li><li>9 个不参与编译的旧界面、抓包和会话代码</li><li>Rust/Slint 版停止开发，移到归档分支</li></ul></div>
+<div><h3>以后再说</h3><ul><li>手机通过局域网访问</li><li>命令行工具</li><li>按项目或分支分组</li><li>不做：抓包、API 测试、公网隧道、账号</li></ul></div>
+</div></div></section>
+
+<section class="band"><div class="w"><h2>先修可靠性，再换体验</h2><ol class="road">
+<li><h3>第一步：地址总有回应</h3><p>服务没启动时返回等待页，暂停时返回暂停页，补上缺失的测试。</p><p>完成标准：停掉服务 1 秒内看到等待页</p></li>
+<li><h3>第二步：只授权一次</h3><p>.test 域名解析、证书不断线更新、旧站点自动迁移。</p><p>完成标准：连加 5 个地址，0 次密码，已有 WebSocket 不断</p></li>
+<li><h3>第三步：认出项目</h3><p>发现服务、跟随端口、新首页和“这台 Mac”。</p><p>完成标准：服务启动 3 秒内出现在面板</p></li>
+<li><h3>第四步：能放心发布</h3><p>完全移除、签名公证、自动构建、清理旧代码。</p><p>完成标准：干净的 Mac 上装、用、卸都走通</p></li>
+</ol></div></section>
+
+<section class="band t"><div class="w"><h2>需要你拍板的三件事</h2><ul class="ask">
+<li><b>停止开发 Rust/Slint 版？</b><span>我建议停。它和 macOS 版功能重叠，HTTPS 也没有真正实现。会移到归档分支，不删历史。</span></li>
+<li><b>默认只推荐 .test 域名？</b><span>我建议是。这样才能做到只授权一次；自定义域名仍然能用。</span></li>
+<li><b>接受 OVO 查看你正在运行的进程？</b><span>自动发现要读取进程名、端口和所在文件夹，数据只留在本机。不接受的话，只能手动添加。</span></li>
+</ul>
+<p class="src">还没有在真机上验证：浏览器开启“安全 DNS”时 .test 能否解析、证书更新时旧连接是否保持、与 Valet 或 puma-dev 同时安装时的冲突。做法参考：<a href="https://github.com/puma/puma-dev">puma-dev 的一次性域名设置</a>、<a href="https://github.com/HibiZA/LocalPort">LocalPort 的端口发现</a>、<a href="https://doc-kurento.readthedocs.io/en/stable/knowledge/selfsigned_certs.html">通配证书的浏览器限制</a>。最接近的同类是 <a href="https://github.com/vercel-labs/portless">portless</a>，它需要用自己的命令包住启动脚本，OVO 不需要。</p></div></section>
+<script src="app.js"></script></body></html>
