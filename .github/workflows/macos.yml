@@ -26,3 +26,9 @@ jobs:
       - run: swift build --build-tests
       - run: swift test --skip-build
       - run: ./Tools/package-app.sh
+      # Changes system settings, which is acceptable only on this disposable machine.
+      - name: Install the real port service and .test setting
+        run: |
+          OVO_SYSTEM_INTEGRATION=1 \
+          OVO_SERVICE_EXECUTABLE="$PWD/.build/app/OVO.app/Contents/MacOS/OvoPortService" \
+          swift test --skip-build --filter SystemIntegrationTests

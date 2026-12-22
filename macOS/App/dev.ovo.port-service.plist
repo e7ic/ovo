@@ -8,6 +8,11 @@
     <array>
         <string>/Library/PrivilegedHelperTools/dev.ovo.port-service</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>OVO_SERVICE_VERSION</key>
+        <string>2</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

@@ -14,6 +14,7 @@ public enum GatewayRuntimeError: LocalizedError, Sendable {
     case invalidPort(UInt16)
     case missingTLSIdentity
     case listenerFailed(String)
+    case notRunning
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +26,8 @@ public enum GatewayRuntimeError: LocalizedError, Sendable {
             "HTTPS 入口缺少服务证书"
         case let .listenerFailed(message):
             message
+        case .notRunning:
+            "网关没有运行"
         }
     }
 }
@@ -50,9 +53,20 @@ public final class HTTPGateway: @unchecked Sendable {
     private let ruleLookup: RuleLookup
     private let recordSink: RecordSink
     private let stateUpdates: AsyncStream<GatewayRuntimeState>.Continuation
-    /// Counts listeners that still hold their port. Cancelling is asynchronous.
-    private let openListeners = DispatchGroup()
-    private var listeners: [NWListener] = []
+    private struct ActiveListener {
+        let scheme: GatewayScheme
+        let listener: NWListener
+        /// Completes when the port is free again. Cancelling is asynchronous.
+        let released: DispatchGroup
+
+        func start(queue: DispatchQueue) {
+            released.enter()
+            listener.start(queue: queue)
+        }
+    }
+
+    private var listeners: [ActiveListener] = []
+    private var closingListeners: [DispatchGroup] = []
     private var activeConnections: [UUID: HTTPConnectionBridge] = [:]
     private var retainedTLSIdentity: GatewayTLSIdentity?
     private var options = GatewayOptions()
@@ -118,22 +132,19 @@ public final class HTTPGateway: @unchecked Sendable {
 
             do {
                 let newListeners = try configurations.map { configuration in
-                    let listener = try NWListener(using: configuration.parameters)
-                    listener.stateUpdateHandler = { [weak self, weak listener, openListeners] state in
-                        if case .cancelled = state { openListeners.leave() }
+                    try makeListener(configuration) { [weak self] state, listener in
                         guard let self else { return }
                         switch state {
                         case .ready:
                             if startGate.markReady() {
                                 let actualHTTPPort = self.lock.withLock {
-                                    self.listeners.first?.port?.rawValue ?? httpPort
+                                    self.listeners.first?.listener.port?.rawValue ?? httpPort
                                 }
                                 self.stateUpdates.yield(.running(port: actualHTTPPort))
                                 startGate.resume(continuation, result: .success(()))
                             }
                         case let .failed(error):
-                            let actualPort = configuration.port == 0 ? listener?.port?.rawValue ?? 0 : configuration.port
-                            let message = Self.friendlyListenerMessage(error: error, port: actualPort)
+                            let message = Self.failureMessage(error, configuration: configuration, listener: listener)
                             self.stop()
                             self.stateUpdates.yield(.failed(message: message))
                             startGate.resume(
@@ -144,20 +155,13 @@ public final class HTTPGateway: @unchecked Sendable {
                             break
                         }
                     }
-                    listener.newConnectionHandler = { [weak self] connection in
-                        self?.handle(connection, scheme: configuration.scheme)
-                    }
-                    return listener
                 }
 
                 lock.withLock {
                     listeners = newListeners
                     retainedTLSIdentity = tlsIdentity
                 }
-                newListeners.forEach {
-                    openListeners.enter()
-                    $0.start(queue: queue)
-                }
+                newListeners.forEach { $0.start(queue: queue) }
             } catch {
                 lock.withLock {
                     listeners = []
@@ -169,25 +173,133 @@ public final class HTTPGateway: @unchecked Sendable {
     }
 
     public func stop() {
-        let current = lock.withLock { () -> ([NWListener], [HTTPConnectionBridge]) in
+        let current = lock.withLock { () -> ([ActiveListener], [HTTPConnectionBridge]) in
             let value = (listeners, Array(activeConnections.values))
+            closingListeners += listeners.map(\.released)
             listeners = []
             activeConnections = [:]
             retainedTLSIdentity = nil
             return value
         }
-        current.0.forEach { $0.cancel() }
+        current.0.forEach { $0.listener.cancel() }
         current.1.forEach { $0.cancel() }
         stateUpdates.yield(.stopped)
     }
 
     /// A restart on the same port fails while the previous listener is closing.
     private func waitForReleasedPorts() async {
-        let gate = MultiListenerStartGate(expectedReadyCount: 1)
-        try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            openListeners.notify(queue: queue) { gate.resume(continuation, result: .success(())) }
-            queue.asyncAfter(deadline: .now() + 2) { gate.resume(continuation, result: .success(())) }
+        let closing = lock.withLock { () -> [DispatchGroup] in
+            defer { closingListeners = [] }
+            return closingListeners
         }
+        for released in closing {
+            let gate = MultiListenerStartGate(expectedReadyCount: 1)
+            try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                released.notify(queue: queue) { gate.resume(continuation, result: .success(())) }
+                queue.asyncAfter(deadline: .now() + 2) { gate.resume(continuation, result: .success(())) }
+            }
+        }
+    }
+
+    /// Changes the HTTPS certificate, or adds HTTPS, while the gateway keeps running.
+    /// Connections that are already open, including WebSockets, stay open.
+    public func updateHTTPS(port: UInt16, tlsIdentity: GatewayTLSIdentity) async throws {
+        let (previous, previousIdentity, isRunning) = lock.withLock {
+            () -> (ActiveListener?, GatewayTLSIdentity?, Bool) in
+            let index = listeners.firstIndex { $0.scheme == .https }
+            let value = (index.map { listeners[$0] }, retainedTLSIdentity, !listeners.isEmpty)
+            if let index { closingListeners.append(listeners.remove(at: index).released) }
+            return value
+        }
+        guard isRunning else { throw GatewayRuntimeError.notRunning }
+        previous?.listener.cancel()
+        await waitForReleasedPorts()
+        do {
+            try await openHTTPS(port: port, tlsIdentity: tlsIdentity)
+        } catch {
+            // Sites that worked before must not lose HTTPS because of the change.
+            await waitForReleasedPorts()
+            if previous != nil, let previousIdentity {
+                try? await openHTTPS(port: port, tlsIdentity: previousIdentity)
+            }
+            throw error
+        }
+    }
+
+    private func openHTTPS(port: UInt16, tlsIdentity: GatewayTLSIdentity) async throws {
+        let configuration = ListenerConfiguration(
+            scheme: .https,
+            port: port,
+            parameters: try listenerParameters(port: port, tlsIdentity: tlsIdentity)
+        )
+        let gate = MultiListenerStartGate(expectedReadyCount: 1)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            do {
+                let active = try makeListener(configuration) { [weak self] state, listener in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        gate.resume(continuation, result: .success(()))
+                    case let .failed(error):
+                        let message = Self.failureMessage(error, configuration: configuration, listener: listener)
+                        let failure = GatewayRuntimeError.listenerFailed(message)
+                        if gate.resume(continuation, result: .failure(failure)) {
+                            self.discardHTTPSListener()
+                        } else {
+                            self.stop()
+                            self.stateUpdates.yield(.failed(message: message))
+                        }
+                    default:
+                        break
+                    }
+                }
+                let isStillRunning = lock.withLock { () -> Bool in
+                    guard !listeners.isEmpty else { return false }
+                    listeners.append(active)
+                    retainedTLSIdentity = tlsIdentity
+                    return true
+                }
+                guard isStillRunning else { throw GatewayRuntimeError.notRunning }
+                active.start(queue: queue)
+            } catch {
+                gate.resume(continuation, result: .failure(error))
+            }
+        }
+    }
+
+    private func discardHTTPSListener() {
+        let discarded = lock.withLock { () -> ActiveListener? in
+            guard let index = listeners.firstIndex(where: { $0.scheme == .https }) else { return nil }
+            retainedTLSIdentity = nil
+            closingListeners.append(listeners[index].released)
+            return listeners.remove(at: index)
+        }
+        discarded?.listener.cancel()
+    }
+
+    private func makeListener(
+        _ configuration: ListenerConfiguration,
+        onState: @escaping @Sendable (NWListener.State, NWListener?) -> Void
+    ) throws -> ActiveListener {
+        let listener = try NWListener(using: configuration.parameters)
+        let released = DispatchGroup()
+        listener.stateUpdateHandler = { [weak listener] state in
+            if case .cancelled = state { released.leave() }
+            onState(state, listener)
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection, scheme: configuration.scheme)
+        }
+        return ActiveListener(scheme: configuration.scheme, listener: listener, released: released)
+    }
+
+    private static func failureMessage(
+        _ error: NWError,
+        configuration: ListenerConfiguration,
+        listener: NWListener?
+    ) -> String {
+        let port = configuration.port == 0 ? listener?.port?.rawValue ?? 0 : configuration.port
+        return friendlyListenerMessage(error: error, port: port)
     }
 
     private func makeConfigurations(
@@ -711,16 +823,17 @@ private final class MultiListenerStartGate: @unchecked Sendable {
         }
     }
 
+    @discardableResult
     func resume(
         _ continuation: CheckedContinuation<Void, Error>,
         result: Result<Void, Error>
-    ) {
+    ) -> Bool {
         let shouldResume = lock.withLock {
             guard !isResolved else { return false }
             isResolved = true
             return true
         }
-        guard shouldResume else { return }
-        continuation.resume(with: result)
+        if shouldResume { continuation.resume(with: result) }
+        return shouldResume
     }
 }

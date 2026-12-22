@@ -70,6 +70,12 @@ struct SettingsView: View {
                 }
                 .disabled(model.isSystemSetupWorking)
 
+                SettingsRow(".test 域名") {
+                    SettingsStatusLabel(
+                        title: model.testDomainsCovered ? "免密码可用" : "使用 Hosts 记录",
+                        color: model.testDomainsCovered ? .green : .secondary
+                    )
+                }
                 SettingsRow("Hosts") {
                     SettingsStatusLabel(
                         title: model.hostsNeedSync ? "待同步" : "已同步",

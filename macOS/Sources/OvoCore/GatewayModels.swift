@@ -1,4 +1,5 @@
 import Foundation
+import OvoLocalDNS
 
 public enum GatewayScheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case http = "HTTP"
@@ -86,6 +87,12 @@ public struct GatewayRule: Codable, Hashable, Identifiable, Sendable {
 
     public func matches(host: String, scheme: GatewayScheme) -> Bool {
         isEnabled && self.scheme == scheme && domain == Self.normalized(host)
+    }
+
+    /// Whether this site needs its own Hosts record. The one-time `.test` setting
+    /// makes the record unnecessary for `.test` names.
+    public func needsHostsRecord(testDomainsCovered: Bool) -> Bool {
+        managesHosts && !(testDomainsCovered && TestDomainSetup.covers(domain))
     }
 
     public static func normalized(_ domain: String) -> String {

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OvoCore
+import OvoLocalDNS
 import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
@@ -57,6 +58,10 @@ final class AppModel: ObservableObject {
     @Published var isCertificateTrusted = false
     @Published var portServiceStatus: PortServiceStatus = .notInstalled
     @Published var hostsNeedSync = false
+    /// `.test` names reach this Mac without a Hosts record for each site.
+    @Published private(set) var testDomainsCovered = false
+    @Published private(set) var testDomainState: TestDomainSetup.State = .missing
+    @Published private(set) var isPortServiceCurrent = false
     @Published private(set) var hostsReadFailed = false
     @Published var isSystemSetupWorking = false
     @Published var captureBodyLimitSelection: Int
@@ -77,6 +82,8 @@ final class AppModel: ObservableObject {
     private var hostsSynchronizationTask: Task<Void, Never>?
     private var ruleLoadFailed = false
     private var activeHTTPSDomains: Set<String> = []
+    private var testDomainCheck: Task<Void, Never>?
+    private static let testDomainsVerifiedKey = "testDomainsVerified"
     private var diagnosticTasks: [UUID: Task<SiteDiagnostic, Never>] = [:]
     private var diagnosticTracker = SiteDiagnosticRequestTracker()
 
@@ -102,6 +109,10 @@ final class AppModel: ObservableObject {
             portServiceStatus = .enabled
             certificateStatus = "已生成并受信任"
             isCertificateTrusted = true
+            isPortServiceCurrent = true
+            // Lets tests exercise a Mac where every site needs a Hosts record.
+            testDomainsCovered = environment["OVO_PREVIEW_HOSTS_ONLY"] != "1"
+            testDomainState = testDomainsCovered ? .installed : .ownedByAnotherTool
         }
 
         gateway = HTTPGateway(
@@ -124,7 +135,18 @@ final class AppModel: ObservableObject {
     }
 
     var managedHostsRecords: [ManagedHostsRecord] {
-        ManagedHostsRecord.records(rules: rules, entries: hosts)
+        ManagedHostsRecord.records(rules: rules, entries: hosts, testDomainsCovered: testDomainsCovered)
+    }
+
+    /// Whether saving a site under this name works without administrator approval.
+    func isCoveredTestDomain(_ domain: String) -> Bool {
+        testDomainsCovered && TestDomainSetup.covers(GatewayRule.normalized(domain))
+    }
+
+    /// The setup step that ends password prompts for `.test` sites is still open.
+    var canEnableTestDomains: Bool {
+        !testDomainsCovered && (testDomainState == .missing || testDomainState == .outdated
+            || (testDomainState == .installed && !isPortServiceCurrent))
     }
 
     var isGatewayBusy: Bool {
@@ -165,7 +187,8 @@ final class AppModel: ObservableObject {
         }
         // A different site's pending mapping must not disable an already working site.
         // Conflicting unmanaged entries remain visible and cannot be silently rewritten.
-        return !mappings.isEmpty && mappings.allSatisfy { $0.address == "127.0.0.1" }
+        return (isCoveredTestDomain(rule.domain) || !mappings.isEmpty)
+            && mappings.allSatisfy { $0.address == "127.0.0.1" }
     }
 
     var gatewayStatusText: String {
@@ -256,7 +279,7 @@ final class AppModel: ObservableObject {
                 try await Task.detached { [systemSetupManager] in
                     try systemSetupManager.installPortService()
                 }.value
-                refreshPortServiceStatus()
+                refreshSystemStatus()
             } catch {
                 errorMessage = "安装端口服务失败：\(error.localizedDescription)"
             }
@@ -274,7 +297,7 @@ final class AppModel: ObservableObject {
                 try await Task.detached { [systemSetupManager] in
                     try systemSetupManager.uninstallPortService()
                 }.value
-                refreshPortServiceStatus()
+                refreshSystemStatus()
             } catch {
                 errorMessage = "移除端口服务失败：\(error.localizedDescription)"
             }
@@ -361,7 +384,9 @@ final class AppModel: ObservableObject {
         }
         guard !isSavingSite, !isLoadingSites, !isSystemSetupWorking else { return }
         if isPreviewMode {
-            hosts = HostsFileReader.parse(HostsFileReader.managedBlock(for: rules))
+            hosts = HostsFileReader.parse(
+                HostsFileReader.managedBlock(for: rules, testDomainsCovered: testDomainsCovered)
+            )
             refreshHosts()
             return
         }
@@ -605,9 +630,42 @@ final class AppModel: ObservableObject {
     }
 
     func refreshSystemStatus() {
-        refreshHosts()
         refreshPortServiceStatus()
+        refreshTestDomainStatus()
+        refreshHosts()
         refreshCertificateStatus()
+        scheduleTestDomainCheck()
+    }
+
+    private func refreshTestDomainStatus() {
+        guard !isPreviewMode else { return }
+        testDomainState = TestDomainSetup.state()
+        isPortServiceCurrent = systemSetupManager.isPortServiceCurrent()
+        testDomainsCovered = canAnswerTestDomains && UserDefaults.standard.bool(forKey: Self.testDomainsVerifiedKey)
+    }
+
+    private var canAnswerTestDomains: Bool {
+        testDomainState == .installed && isPortServiceEnabled && isPortServiceCurrent
+    }
+
+    /// The files can be in place while a VPN answers `.test` instead. Sites then
+    /// need their own Hosts records, so the result of a real lookup decides.
+    private func verifyTestDomains(attempts: Int) async {
+        guard !isPreviewMode, canAnswerTestDomains else { return }
+        let isWorking = await TestDomainSetup.isWorking(attempts: attempts)
+        guard canAnswerTestDomains else { return }
+        UserDefaults.standard.set(isWorking, forKey: Self.testDomainsVerifiedKey)
+        guard testDomainsCovered != isWorking else { return }
+        testDomainsCovered = isWorking
+        refreshHosts()
+    }
+
+    private func scheduleTestDomainCheck() {
+        guard !isPreviewMode, canAnswerTestDomains, testDomainCheck == nil else { return }
+        testDomainCheck = Task { [weak self] in
+            await self?.verifyTestDomains(attempts: 3)
+            self?.testDomainCheck = nil
+        }
     }
 
     func copySelectedURL() {
@@ -629,7 +687,9 @@ final class AppModel: ObservableObject {
                             displayName: "文档", iconName: "docs"),
             ]
             let previewTime = Date()
-            hosts = HostsFileReader.parse(HostsFileReader.managedBlock(for: rules))
+            hosts = HostsFileReader.parse(
+                HostsFileReader.managedBlock(for: rules, testDomainsCovered: testDomainsCovered)
+            )
             for rule in rules {
                 siteDiagnostics[rule.id] = rule.iconName == "api"
                     ? .unreachable(message: "本地服务尚未启动，请启动开发服务后重试。", checkedAt: previewTime)
@@ -662,7 +722,12 @@ final class AppModel: ObservableObject {
         do {
             refreshSystemStatus()
             if performSystemSetup {
+                let shouldInstallTestResolver = testDomainState == .missing || testDomainState == .outdated
                 let shouldInstallPortService = !isPortServiceEnabled
+                    || (!isPortServiceCurrent && testDomainState != .ownedByAnotherTool)
+                // Until the `.test` setting has proved itself, this also writes the
+                // current sites to Hosts. They work even if a VPN overrides DNS,
+                // and the user is not asked a second time.
                 let shouldSynchronizeHosts = hostsNeedSync
                 let shouldTrustCertificate = requiresHTTPSCertificate && !isCertificateTrusted
                 var certificateURL: URL?
@@ -674,16 +739,22 @@ final class AppModel: ObservableObject {
                         return certificateManager.rootCertificateURL
                     }.value
                 }
-                if shouldInstallPortService || shouldSynchronizeHosts || shouldTrustCertificate {
+                if shouldInstallPortService || shouldSynchronizeHosts || shouldTrustCertificate
+                    || shouldInstallTestResolver
+                {
                     let snapshot = rules
                     try await systemSetupManager.applyConfiguration(
                         rules: snapshot,
                         certificateURL: certificateURL,
                         installPortService: shouldInstallPortService,
-                        synchronizeHosts: shouldSynchronizeHosts
+                        synchronizeHosts: shouldSynchronizeHosts,
+                        installTestResolver: shouldInstallTestResolver,
+                        testDomainsCovered: testDomainsCovered
                     )
                 }
                 refreshPortServiceStatus()
+                refreshTestDomainStatus()
+                await verifyTestDomains(attempts: 6)
                 refreshHosts()
                 refreshCertificateStatus()
                 guard !hostsBlockAccess else {
@@ -711,9 +782,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Starts the gateway, or restarts it when its certificate misses a site.
-    /// The new certificate is ready before anything stops, so a failure here
-    /// leaves the running sites as they were.
+    /// Starts the gateway, or gives the running one a certificate that covers every
+    /// site. Open connections stay open during that change.
     private func launchGateway() async throws {
         let domains = GatewayPlan.certificateDomains(rules: rules, isCertificateTrusted: isCertificateTrusted)
         if isGatewayRunning, !GatewayPlan.needsNewCertificate(active: activeHTTPSDomains, required: domains) {
@@ -725,7 +795,11 @@ final class AppModel: ObservableObject {
                 try certificateManager.makeServerIdentity(domains: domains.sorted())
             }.value
         }
-        if isGatewayRunning { gateway.stop() }
+        if isGatewayRunning, let identity {
+            try await gateway.updateHTTPS(port: Self.internalHTTPSPort, tlsIdentity: identity)
+            activeHTTPSDomains = domains
+            return
+        }
         updateGatewayOptions()
         do {
             try await gateway.start(
@@ -770,8 +844,9 @@ final class AppModel: ObservableObject {
         }
         do {
             let snapshot = rules
+            let covered = testDomainsCovered
             try await Task.detached { [systemSetupManager] in
-                try systemSetupManager.synchronizeHosts(rules: snapshot)
+                try systemSetupManager.synchronizeHosts(rules: snapshot, testDomainsCovered: covered)
             }.value
             refreshHosts()
         } catch {

@@ -14,14 +14,18 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "OvoLocalDNS"
+        ),
+        .target(
             name: "OvoCore",
+            dependencies: ["OvoLocalDNS"],
             linkerSettings: [
                 .linkedFramework("Security"),
             ]
         ),
         .executableTarget(
             name: "Ovo",
-            dependencies: ["OvoCore"],
+            dependencies: ["OvoCore", "OvoLocalDNS"],
             exclude: [
                 "CertificatesView.swift",
                 "CleanMenuWorkspace.swift",
@@ -38,7 +42,12 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "OvoPortService"
+            name: "OvoPortService",
+            dependencies: ["OvoLocalDNS"]
+        ),
+        .testTarget(
+            name: "OvoLocalDNSTests",
+            dependencies: ["OvoLocalDNS"]
         ),
         .testTarget(
             name: "OvoCoreTests",
@@ -46,7 +55,7 @@ let package = Package(
         ),
         .testTarget(
             name: "OvoAppTests",
-            dependencies: ["Ovo"]
+            dependencies: ["Ovo", "OvoLocalDNS"]
         ),
     ]
 )

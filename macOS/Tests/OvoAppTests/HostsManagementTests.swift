@@ -5,8 +5,8 @@ import Testing
 
 @Suite @MainActor
 struct HostsManagementTests {
-    private func previewModel() async throws -> AppModel {
-        let model = AppModel(environment: ["OVO_PREVIEW": "1"])
+    private func previewModel(hostsOnly: Bool = true) async throws -> AppModel {
+        let model = AppModel(environment: ["OVO_PREVIEW": "1", "OVO_PREVIEW_HOSTS_ONLY": hostsOnly ? "1" : "0"])
         for _ in 0..<1000 {
             if !model.isLoadingSites { break }
             await Task.yield()
@@ -65,5 +65,27 @@ struct HostsManagementTests {
         #expect(model.hostsNeedSync)
         #expect(model.isSystemReady && model.isGatewayRunning)
         #expect(others.allSatisfy(model.isSiteReady))
+    }
+
+    @Test
+    func coveredTestSitesNeverNeedAuthorizationButCustomDomainsDo() async throws {
+        let model = try await previewModel(hostsOnly: false)
+        #expect(model.hosts.isEmpty && !model.hostsNeedSync)
+        #expect(model.rules.allSatisfy(model.isSiteReady))
+        for index in 1...5 {
+            #expect(await model.saveSite(displayName: "Site \(index)", domain: "site-\(index).test", upstreamURL: "\(4_000 + index)"))
+        }
+        let first = try #require(model.rules.first)
+        #expect(await model.saveSite(existingID: first.id, displayName: "Renamed", domain: "renamed.test", upstreamURL: "5173"))
+        #expect(await model.deleteSite(id: try #require(model.rules.last).id))
+        #expect(!model.hostsNeedSync && model.isSystemReady)
+        #expect(model.rules.count == 7 && model.rules.allSatisfy(model.isSiteReady))
+
+        #expect(await model.saveSite(displayName: "Custom", domain: "local.zjzw.cn", upstreamURL: "1889"))
+        #expect(model.hostsNeedSync && !model.isSystemReady)
+        #expect(model.rules.filter { $0.domain.hasSuffix(".test") }.allSatisfy(model.isSiteReady))
+        model.synchronizeHosts()
+        #expect(model.isSystemReady)
+        #expect(model.hosts.flatMap(\.hostnames) == ["local.zjzw.cn"])
     }
 }

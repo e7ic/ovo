@@ -203,25 +203,67 @@ struct GatewayAnswerTests {
         #expect(redirect.hasPrefix("HTTP/1.1 307"))
         #expect(redirect.contains("Location: https://studio.test/a?b=1\r\n"))
 
-        // curl checks the certificate chain and names against this test root only.
-        func curl(_ host: String) async throws -> String {
-            try await Task.detached {
-                let process = Process()
-                let output = Pipe()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-                process.arguments = ["-sS", "-i", "--max-time", "10", "--cacert", manager.rootCertificateURL.path,
-                                     "--resolve", "\(host):\(httpsPort):127.0.0.1", "-H", "Accept: text/html",
-                                     "https://\(host):\(httpsPort)/"]
-                process.standardOutput = output
-                process.standardError = output
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                return String(decoding: data, as: UTF8.self)
-            }.value
+        let rootPath = manager.rootCertificateURL.path
+        #expect(try await curl("docs.test", port: httpsPort, root: rootPath).contains("docs.test 已暂停"))
+        #expect(try await curl("studio.test", port: httpsPort, root: rootPath).contains("studio.test 在等你的服务"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func changingTheCertificateKeepsOpenConnections() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ovo-swap-\(UUID())", isDirectory: true)
+        let manager = LocalCertificateManager(rootDirectory: root, keychainService: "dev.ovo.tests.\(UUID())")
+        defer {
+            try? manager.deleteLocalMaterial()
+            try? FileManager.default.removeItem(at: root)
         }
-        #expect(try await curl("docs.test").contains("docs.test 已暂停"))
-        #expect(try await curl("studio.test").contains("studio.test 在等你的服务"))
+        try manager.createRootIfNeeded()
+        let service = try SmallHTTPService(port: try unusedPort(), secondPartDelay: 2.5)
+        try await service.start()
+        defer { service.stop() }
+        let studio = GatewayRule(domain: "studio.test", targetPort: service.port, scheme: .https)
+        let added = GatewayRule(domain: "added.test", targetPort: 1, scheme: .https, isEnabled: false)
+        let httpsPort = try unusedPort()
+        let running = try await RunningGateway(
+            rules: [studio, added], httpsPort: httpsPort, identity: try manager.makeServerIdentity(domains: ["studio.test"])
+        )
+        defer { running.gateway.stop() }
+
+        let rootPath = manager.rootCertificateURL.path
+        let slow = Task { try await curl("studio.test", port: httpsPort, root: rootPath) }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(try await curl("added.test", port: httpsPort, root: rootPath).contains("added.test 已暂停") == false)
+
+        let identity = try manager.makeServerIdentity(domains: ["studio.test", "added.test"])
+        let swapStarted = Date()
+        try await running.gateway.updateHTTPS(port: httpsPort, tlsIdentity: identity)
+        #expect(Date().timeIntervalSince(swapStarted) < 1)
+        #expect(try await curl("added.test", port: httpsPort, root: rootPath).contains("added.test 已暂停"))
+        #expect(service.hasSentSecondPart == false)
+        #expect(try await slow.value.contains("hello from service"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func failedCertificateChangeKeepsHTTPRunning() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ovo-swap-fail-\(UUID())", isDirectory: true)
+        let manager = LocalCertificateManager(rootDirectory: root, keychainService: "dev.ovo.tests.\(UUID())")
+        defer {
+            try? manager.deleteLocalMaterial()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try manager.createRootIfNeeded()
+        let identity = try manager.makeServerIdentity(domains: ["studio.test"])
+        let blocker = try SmallHTTPService(port: try unusedPort())
+        try await blocker.start()
+        defer { blocker.stop() }
+        let running = try await RunningGateway(rules: [])
+        await #expect(throws: (any Error).self) {
+            try await running.gateway.updateHTTPS(port: blocker.port, tlsIdentity: identity)
+        }
+        #expect(try await exchange(port: running.port, host: "x.test", headers: "").hasPrefix("HTTP/1.1 404"))
+        running.gateway.stop()
+        await #expect(throws: (any Error).self) {
+            try await running.gateway.updateHTTPS(port: try unusedPort(), tlsIdentity: identity)
+        }
     }
 }
 
@@ -247,8 +289,15 @@ private struct RunningGateway {
 private final class SmallHTTPService: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "dev.ovo.tests.small-service")
+    private let secondPartDelay: TimeInterval
+    private var didSendSecondPart = false
+    let port: UInt16
 
-    init(port: UInt16) throws {
+    var hasSentSecondPart: Bool { queue.sync { didSendSecondPart } }
+
+    init(port: UInt16, secondPartDelay: TimeInterval = 0) throws {
+        self.port = port
+        self.secondPartDelay = secondPartDelay
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
@@ -264,15 +313,20 @@ private final class SmallHTTPService: @unchecked Sendable {
                 default: break
                 }
             }
-            listener.newConnectionHandler = { [queue] connection in
+            listener.newConnectionHandler = { [self] connection in
                 connection.start(queue: queue)
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { _, _, _, _ in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] _, _, _, _ in
                     let body = "hello from service"
                     connection.send(
-                        content: Data("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8),
-                        isComplete: true,
-                        completion: .contentProcessed { _ in connection.cancel() }
+                        content: Data("HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\nhello ".utf8),
+                        completion: .contentProcessed { _ in }
                     )
+                    queue.asyncAfter(deadline: .now() + secondPartDelay) { [self] in
+                        didSendSecondPart = true
+                        connection.send(content: Data("from service".utf8), isComplete: true, completion: .contentProcessed { _ in
+                            connection.cancel()
+                        })
+                    }
                 }
             }
             listener.start(queue: queue)
@@ -280,6 +334,24 @@ private final class SmallHTTPService: @unchecked Sendable {
     }
 
     func stop() { listener.cancel() }
+}
+
+/// curl checks the certificate chain and names against the given test root only.
+private func curl(_ host: String, port: UInt16, root: String) async throws -> String {
+    try await Task.detached {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = ["-sS", "-i", "--max-time", "10", "--cacert", root,
+                             "--resolve", "\(host):\(port):127.0.0.1", "-H", "Accept: text/html",
+                             "https://\(host):\(port)/"]
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }.value
 }
 
 private func loopback(_ port: UInt16) -> sockaddr_in {

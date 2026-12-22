@@ -218,7 +218,7 @@ struct MenuPanelView: View {
                     }
                     HStack(spacing: 8) {
                         capability(.https, icon: .lock, title: "HTTPS", subtitle: model.isCertificateTrusted ? "本机证书受信任" : "尚未配置")
-                        capability(.access, icon: .link, title: "本机接入", subtitle: model.hostsNeedSync ? "域名记录待同步" : model.isPortServiceEnabled ? "本机入口已启用" : "等待配置")
+                        capability(.access, icon: .link, title: "本机接入", subtitle: model.hostsNeedSync ? "域名记录待同步" : model.testDomainsCovered ? ".test 免密码可用" : model.isPortServiceEnabled ? "本机入口已启用" : "等待配置")
                     }
                     if !model.isSystemReady, !model.rules.isEmpty {
                         Button { session.selection = .gateway } label: {
@@ -435,6 +435,10 @@ struct MenuPanelView: View {
                         .font(.system(size: 10)).foregroundStyle(MenuColors.muted).padding(.top, -10)
                     formField("站点名称", placeholder: "例如 Studio", text: draftBinding(\.name, rule: rule))
                     formField("开发域名", placeholder: "studio.test", text: draftBinding(\.domain, rule: rule))
+                    if let hint = domainHint(rule: rule) {
+                        Text(hint).font(.system(size: 10)).foregroundStyle(MenuColors.muted).padding(.top, -10)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Toggle(isOn: Binding(
                         get: { session.draft(for: rule).https },
                         set: { var draft = session.draft(for: rule); draft.https = $0; session.updateDraft(draft, for: rule) }
@@ -458,7 +462,7 @@ struct MenuPanelView: View {
                         infoNote(error, icon: .warning)
                     }
                     if let rule {
-                        if !rule.managesHosts {
+                        if !rule.managesHosts, !model.isCoveredTestDomain(rule.domain) {
                             infoNote("此站点的 Hosts 映射已移除。可在 Hosts 记录中恢复，OVO 不会自动写回。", icon: .info)
                             Button("管理 Hosts 记录") { session.selection = .hosts }
                                 .buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
@@ -531,7 +535,8 @@ struct MenuPanelView: View {
                     Text(systemTitle).font(.system(size: 20, weight: .semibold))
                     Text(systemDescription).font(.system(size: 12)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 16) {
-                        checkRow(.globe, "开发域名", model.hostsNeedSync ? "待同步" : "已同步", ready: !model.hostsNeedSync)
+                        checkRow(.globe, ".test 域名", testDomainText, ready: model.testDomainsCovered)
+                        checkRow(.docs, "Hosts 记录", model.hostsNeedSync ? "待同步" : "已同步", ready: !model.hostsNeedSync)
                         checkRow(.link, "本机入口 · 80 / 443", model.portServiceStatus.rawValue, ready: model.isPortServiceEnabled)
                         checkRow(.lock, "OVO 本机根证书", model.certificateStatus, ready: model.isCertificateTrusted)
                         checkRow(.gateway, "网关进程", model.gatewayStatusText, ready: model.isGatewayRunning)
@@ -543,10 +548,20 @@ struct MenuPanelView: View {
                     if !model.isSystemReady {
                         Text("这次需要完成").font(.system(size: 12, weight: .semibold))
                         if !model.isPortServiceEnabled { setupStep(.link, "启用本机入口", "安装 OVO 端口服务，只监听 127.0.0.1。") }
-                        if model.hostsNeedSync { setupStep(.globe, "同步开发域名", "更新 /etc/hosts 中 OVO 管理的域名记录。") }
+                        if model.canEnableTestDomains { setupStep(.globe, "让 .test 域名指向本机", "只需这一次。以后新增、改名或删除 .test 站点都不再需要密码。") }
+                        if model.hostsNeedSync { setupStep(.docs, "同步开发域名", "更新 /etc/hosts 中 OVO 管理的域名记录。") }
                         if model.requiresHTTPSCertificate && !model.isCertificateTrusted { setupStep(.lock, "信任本机根证书", "按 macOS 提示导入并信任 OVO 根证书，这两步可能分别请求授权。") }
                         infoNote("应用这些配置时，macOS 会请求管理员授权。取消后，站点与草稿会保留。", icon: .info)
                     } else {
+                        if model.canEnableTestDomains {
+                            infoNote("再授权一次，以后新增、改名或删除 .test 站点都不需要密码。更新本机入口时，已打开的页面会重连一次。", icon: .globe)
+                            Button("启用 .test 免密码") { model.completeSystemSetup() }
+                                .buttonStyle(MenuActionStyle(primary: false))
+                        } else if model.testDomainState == .ownedByAnotherTool {
+                            infoNote("这台 Mac 的 .test 域名已由其他工具管理（/etc/resolver/test）。OVO 没有改动它，会继续使用 Hosts 记录。", icon: .info)
+                        } else if !model.testDomainsCovered {
+                            infoNote(".test 设置已写入，但没有生效，可能被 VPN 或其他 DNS 工具接管。OVO 会继续使用 Hosts 记录。", icon: .warning)
+                        }
                         infoNote("OVO 不修改系统代理或 VPN 设置。部分浏览器和开发运行时有独立的证书信任配置。", icon: .info)
                     }
                     if model.isSystemSetupWorking {
@@ -598,7 +613,8 @@ struct MenuPanelView: View {
                 Spacer(minLength: 4)
                 Button(model.isSystemSetupWorking ? "正在应用…" : "应用到 Hosts") { model.synchronizeHosts() }
                     .buttonStyle(MenuActionStyle(primary: true))
-                    .disabled(!model.hostsNeedSync || model.hostsReadFailed)
+                    .disabled(!(model.hostsNeedSync || model.managedHostsRecords.contains { $0.status == .leftover })
+                        || model.hostsReadFailed)
             }.disabled(model.isGatewayBusy || model.isSavingSite || model.isLoadingSites)
         }
     }
@@ -613,7 +629,7 @@ struct MenuPanelView: View {
                 Text(record.status.rawValue).font(.system(size: 10))
                     .foregroundStyle(record.status.needsSync ? MenuColors.amber : MenuColors.green)
             }
-            Text("当前记录：\(record.addresses.isEmpty ? "尚未写入" : record.addresses.joined(separator: "、"))")
+            Text("当前记录：\(record.status == .covered ? "由 .test 设置覆盖" : record.addresses.isEmpty ? "尚未写入" : record.addresses.joined(separator: "、"))")
                 .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
             if let rule {
                 Text("关联站点：\(rule.displayName)").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
@@ -627,9 +643,11 @@ struct MenuPanelView: View {
                     }
                         .foregroundStyle(MenuColors.cyan)
                     Spacer()
-                    Button(rule.managesHosts ? "删除映射" : "恢复映射") {
-                        Task { _ = await model.setHostsManaged(!rule.managesHosts, id: rule.id) }
-                    }.foregroundStyle(rule.managesHosts ? MenuColors.amber : MenuColors.cyan)
+                    if !model.isCoveredTestDomain(record.domain) {
+                        Button(rule.managesHosts ? "删除映射" : "恢复映射") {
+                            Task { _ = await model.setHostsManaged(!rule.managesHosts, id: rule.id) }
+                        }.foregroundStyle(rule.managesHosts ? MenuColors.amber : MenuColors.cyan)
+                    }
                 }.buttonStyle(.plain).font(.system(size: 12))
                     .disabled(model.isGatewayBusy || model.isSavingSite || model.isLoadingSites)
             } else {
@@ -647,6 +665,25 @@ struct MenuPanelView: View {
         if displayedSelection == .https { return model.isCertificateTrusted ? "本机证书已受信任" : "让开发地址使用 HTTPS" }
         if displayedSelection == .access { return model.isSystemReady ? "本机接入已配置" : "准备这台 Mac 的接入" }
         return model.isSystemReady ? "本地网关\(model.gatewayStatusText)" : "完成这台 Mac 的配置"
+    }
+
+    private var testDomainText: String {
+        if model.testDomainsCovered { return "免密码可用" }
+        switch model.testDomainState {
+        case .ownedByAnotherTool: return "由其他工具管理"
+        case .installed where model.isPortServiceCurrent: return "未生效"
+        default: return "待启用"
+        }
+    }
+
+    private func domainHint(rule: GatewayRule?) -> String? {
+        let domain = GatewayRule.normalized(editingDraft.domain)
+        guard !domain.isEmpty, domain != rule?.domain else { return nil }
+        if model.isCoveredTestDomain(domain) { return "保存后立即可用，不需要密码。" }
+        if domain.hasSuffix(".test") { return "保存后需要授权一次本机配置。" }
+        return model.testDomainsCovered
+            ? "自定义域名要写入 Hosts，需要授权一次。使用 .test 域名则不需要。"
+            : "自定义域名要写入 Hosts，需要授权一次。"
     }
 
     private var systemDescription: String {

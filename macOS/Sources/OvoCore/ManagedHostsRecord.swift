@@ -1,4 +1,5 @@
 import Foundation
+import OvoLocalDNS
 
 /// Combines persisted site intent with records actually present in OVO's Hosts block.
 /// The block survives site removal and app restarts, so stale mappings remain visible.
@@ -10,6 +11,8 @@ public struct ManagedHostsRecord: Identifiable, Equatable, Sendable {
         case pendingRemoval = "待删除"
         case removed = "已移除"
         case paused = "站点已暂停"
+        case covered = "不需要记录"
+        case leftover = "可清理"
 
         public var needsSync: Bool {
             self == .pendingAdd || self == .pendingUpdate || self == .pendingRemoval
@@ -28,7 +31,11 @@ public struct ManagedHostsRecord: Identifiable, Equatable, Sendable {
     public let unmanagedAddresses: [String]
     public let status: Status
 
-    public static func records(rules: [GatewayRule], entries: [HostsEntry]) -> [Self] {
+    public static func records(
+        rules: [GatewayRule],
+        entries: [HostsEntry],
+        testDomainsCovered: Bool = false
+    ) -> [Self] {
         var managed: [String: Set<String>] = [:]
         var unmanaged: [String: Set<String>] = [:]
         for entry in entries {
@@ -45,7 +52,12 @@ public struct ManagedHostsRecord: Identifiable, Equatable, Sendable {
             // A paused site that has no mapping gets one when it is resumed.
             let isPausedWithoutMapping = rule?.isEnabled == false && addresses.isEmpty
             let status: Status
-            if rule?.managesHosts == true, !isPausedWithoutMapping {
+            if testDomainsCovered, TestDomainSetup.covers(domain) {
+                // An old record points at the same address as the `.test` setting. A
+                // wrong address would win over it, so that still has to be corrected.
+                status = addresses.contains { $0 != "127.0.0.1" } ? .pendingUpdate
+                    : addresses.isEmpty ? .covered : .leftover
+            } else if rule?.managesHosts == true, !isPausedWithoutMapping {
                 status = addresses.isEmpty ? .pendingAdd : addresses == ["127.0.0.1"] ? .synced : .pendingUpdate
             } else if !addresses.isEmpty {
                 status = .pendingRemoval

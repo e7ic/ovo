@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OvoCore
+import OvoLocalDNS
 import UniformTypeIdentifiers
 
 enum PortServiceStatus: String, Sendable {
@@ -33,6 +34,12 @@ final class SystemSetupManager: @unchecked Sendable {
     private static let serviceLabel = "dev.ovo.port-service"
     private static let installedHelperPath = "/Library/PrivilegedHelperTools/dev.ovo.port-service"
     private static let installedPlistPath = "/Library/LaunchDaemons/dev.ovo.port-service.plist"
+    struct ServiceFiles: Sendable {
+        let executable: URL
+        let propertyList: URL
+    }
+
+    private let serviceFiles: ServiceFiles?
     private let privilegedScriptRunner: (@Sendable (String, URL) throws -> Void)?
     private let certificateTrust: (@MainActor (Data) throws -> Void)?
     private let certificatePresence: (@Sendable (Data) throws -> Bool)?
@@ -40,8 +47,10 @@ final class SystemSetupManager: @unchecked Sendable {
     init(
         privilegedScriptRunner: (@Sendable (String, URL) throws -> Void)? = nil,
         certificateTrust: (@MainActor (Data) throws -> Void)? = nil,
-        certificatePresence: (@Sendable (Data) throws -> Bool)? = nil
+        certificatePresence: (@Sendable (Data) throws -> Bool)? = nil,
+        serviceFiles: ServiceFiles? = nil
     ) {
+        self.serviceFiles = serviceFiles
         self.privilegedScriptRunner = privilegedScriptRunner
         self.certificateTrust = certificateTrust
         self.certificatePresence = certificatePresence
@@ -66,58 +75,103 @@ final class SystemSetupManager: @unchecked Sendable {
         }
     }
 
+    /// An installed service from an older OVO still serves 80 and 443, but it
+    /// cannot answer `.test` names.
+    func isPortServiceCurrent() -> Bool {
+        (TestDomainSetup.serviceVersion(inPropertyListAt: Self.installedPlistPath) ?? 0) >= TestDomainSetup.serviceVersion
+    }
+
     func installPortService() throws {
-        let executableDirectory = Bundle.main.executableURL?.deletingLastPathComponent()
-        guard let helperURL = executableDirectory?.appendingPathComponent("OvoPortService"),
-              FileManager.default.isExecutableFile(atPath: helperURL.path)
-        else {
-            throw SystemSetupError.missingBundledPortService
-        }
-
-        let bundledPlist = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Library/LaunchDaemons/dev.ovo.port-service.plist")
-        guard FileManager.default.fileExists(atPath: bundledPlist.path) else {
-            throw SystemSetupError.missingPortServicePropertyList
-        }
-
         let staging = try makeStagingDirectory(prefix: "ovo-port-service")
         defer { try? FileManager.default.removeItem(at: staging) }
+        let commands = try ["#!/bin/zsh", "set -euo pipefail"] + portServiceCommands(staging: staging)
+        try runPrivileged(script: commands.joined(separator: "\n"), in: staging)
+        try waitForPortService()
+    }
+
+    private func portServiceCommands(staging: URL) throws -> [String] {
+        let files: ServiceFiles
+        if let serviceFiles {
+            files = serviceFiles
+        } else {
+            guard let directory = Bundle.main.executableURL?.deletingLastPathComponent() else {
+                throw SystemSetupError.missingBundledPortService
+            }
+            files = ServiceFiles(
+                executable: directory.appendingPathComponent("OvoPortService"),
+                propertyList: Bundle.main.bundleURL
+                    .appendingPathComponent("Contents/Library/LaunchDaemons/dev.ovo.port-service.plist")
+            )
+        }
+        guard FileManager.default.isExecutableFile(atPath: files.executable.path) else {
+            throw SystemSetupError.missingBundledPortService
+        }
+        guard FileManager.default.fileExists(atPath: files.propertyList.path) else {
+            throw SystemSetupError.missingPortServicePropertyList
+        }
         let stagedHelper = staging.appendingPathComponent("dev.ovo.port-service")
         let stagedPlist = staging.appendingPathComponent("dev.ovo.port-service.plist")
-        try FileManager.default.copyItem(at: helperURL, to: stagedHelper)
-        try FileManager.default.copyItem(at: bundledPlist, to: stagedPlist)
-
-        let script = """
-        #!/bin/zsh
-        set -euo pipefail
-        /bin/launchctl bootout system/\(Self.serviceLabel) >/dev/null 2>&1 || true
-        /usr/bin/install -d -o root -g wheel -m 755 /Library/PrivilegedHelperTools
-        /usr/bin/install -o root -g wheel -m 755 \(shellQuote(stagedHelper.path)) \(Self.installedHelperPath)
-        /usr/bin/install -o root -g wheel -m 644 \(shellQuote(stagedPlist.path)) \(Self.installedPlistPath)
-        /bin/launchctl bootstrap system \(Self.installedPlistPath)
-        /bin/launchctl enable system/\(Self.serviceLabel)
-        /bin/launchctl kickstart -k system/\(Self.serviceLabel)
-        """
-        try runPrivileged(script: script, in: staging)
+        try FileManager.default.copyItem(at: files.executable, to: stagedHelper)
+        try FileManager.default.copyItem(at: files.propertyList, to: stagedPlist)
+        return [
+            "/bin/launchctl bootout system/\(Self.serviceLabel) >/dev/null 2>&1 || true",
+            // bootout returns before the old service is gone; bootstrap would then fail.
+            "for attempt in {1..50}; do /bin/launchctl print system/\(Self.serviceLabel) >/dev/null 2>&1 || break; /bin/sleep 0.1; done",
+            "/usr/bin/install -d -o root -g wheel -m 755 /Library/PrivilegedHelperTools",
+            "/usr/bin/install -o root -g wheel -m 755 \(shellQuote(stagedHelper.path)) \(Self.installedHelperPath)",
+            "/usr/bin/install -o root -g wheel -m 644 \(shellQuote(stagedPlist.path)) \(Self.installedPlistPath)",
+            "/bin/launchctl bootstrap system \(Self.installedPlistPath)",
+            "/bin/launchctl enable system/\(Self.serviceLabel)",
+            "/bin/launchctl kickstart -k system/\(Self.serviceLabel)",
+        ]
     }
+
+    private func waitForPortService() throws {
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if portServiceStatus() == .enabled { return }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        throw SystemSetupError.commandFailed("端口服务启动失败，80 或 443 可能已被其他应用占用")
+    }
+
+    private func testResolverCommands(staging: URL) throws -> [String] {
+        let path = TestDomainSetup.resolverPath
+        let staged = staging.appendingPathComponent("resolver-test")
+        try TestDomainSetup.resolverContents.write(to: staged, atomically: true, encoding: .utf8)
+        return [
+            // Checked again as root: another tool may have claimed .test meanwhile.
+            "if [[ -e \(path) ]] && ! /usr/bin/grep -qxF \(shellQuote(TestDomainSetup.marker)) \(path); then print -u2 '.test 域名已由其他工具管理，OVO 没有改动它。请刷新后重试。'; exit 1; fi",
+            "/usr/bin/install -d -o root -g wheel -m 755 /etc/resolver",
+            "/usr/bin/install -o root -g wheel -m 644 \(shellQuote(staged.path)) \(path)",
+        ] + Self.flushDNSCommands
+    }
+
+    private static let flushDNSCommands = [
+        "/usr/bin/dscacheutil -flushcache",
+        "/usr/bin/killall -HUP mDNSResponder >/dev/null 2>&1 || true",
+    ]
 
     @MainActor
     func applyConfiguration(
         rules: [GatewayRule],
         certificateURL: URL?,
         installPortService: Bool,
-        synchronizeHosts: Bool
+        synchronizeHosts: Bool,
+        installTestResolver: Bool = false,
+        testDomainsCovered: Bool = false
     ) async throws {
         // Finish certificate import and interactive trust before changing Hosts
         // or the helper. Cancelling either authorization stops those later steps.
         if let certificateURL {
             try await trustRootCertificate(at: certificateURL)
         }
-        guard installPortService || synchronizeHosts else { return }
+        guard installPortService || synchronizeHosts || installTestResolver else { return }
         try await Task.detached {
             try self.applySystemConfiguration(
                 rules: rules, installPortService: installPortService,
-                synchronizeHosts: synchronizeHosts
+                synchronizeHosts: synchronizeHosts, installTestResolver: installTestResolver,
+                testDomainsCovered: testDomainsCovered
             )
         }.value
     }
@@ -125,43 +179,23 @@ final class SystemSetupManager: @unchecked Sendable {
     private func applySystemConfiguration(
         rules: [GatewayRule],
         installPortService: Bool,
-        synchronizeHosts: Bool
+        synchronizeHosts: Bool,
+        installTestResolver: Bool,
+        testDomainsCovered: Bool
     ) throws {
         let staging = try makeStagingDirectory(prefix: "ovo-setup")
         defer { try? FileManager.default.removeItem(at: staging) }
         var commands = ["#!/bin/zsh", "set -euo pipefail"]
 
-        if installPortService {
-            let executableDirectory = Bundle.main.executableURL?.deletingLastPathComponent()
-            guard let helperURL = executableDirectory?.appendingPathComponent("OvoPortService"),
-                  FileManager.default.isExecutableFile(atPath: helperURL.path)
-            else {
-                throw SystemSetupError.missingBundledPortService
-            }
-            let bundledPlist = Bundle.main.bundleURL
-                .appendingPathComponent("Contents/Library/LaunchDaemons/dev.ovo.port-service.plist")
-            guard FileManager.default.fileExists(atPath: bundledPlist.path) else {
-                throw SystemSetupError.missingPortServicePropertyList
-            }
-
-            let stagedHelper = staging.appendingPathComponent("dev.ovo.port-service")
-            let stagedPlist = staging.appendingPathComponent("dev.ovo.port-service.plist")
-            try FileManager.default.copyItem(at: helperURL, to: stagedHelper)
-            try FileManager.default.copyItem(at: bundledPlist, to: stagedPlist)
-            commands.append(contentsOf: [
-                "/bin/launchctl bootout system/\(Self.serviceLabel) >/dev/null 2>&1 || true",
-                "/usr/bin/install -d -o root -g wheel -m 755 /Library/PrivilegedHelperTools",
-                "/usr/bin/install -o root -g wheel -m 755 \(shellQuote(stagedHelper.path)) \(Self.installedHelperPath)",
-                "/usr/bin/install -o root -g wheel -m 644 \(shellQuote(stagedPlist.path)) \(Self.installedPlistPath)",
-                "/bin/launchctl bootstrap system \(Self.installedPlistPath)",
-                "/bin/launchctl enable system/\(Self.serviceLabel)",
-                "/bin/launchctl kickstart -k system/\(Self.serviceLabel)",
-            ])
-        }
+        // The resolver check comes first so that a conflict changes nothing.
+        if installTestResolver { commands += try testResolverCommands(staging: staging) }
+        if installPortService { commands += try portServiceCommands(staging: staging) }
 
         if synchronizeHosts {
             let current = try String(contentsOfFile: "/etc/hosts", encoding: .utf8)
-            let replacement = HostsFileReader.replacingManagedBlock(in: current, rules: rules)
+            let replacement = HostsFileReader.replacingManagedBlock(
+                in: current, rules: rules, testDomainsCovered: testDomainsCovered
+            )
             let originalURL = staging.appendingPathComponent("hosts-original")
             try current.write(to: originalURL, atomically: true, encoding: .utf8)
             let hostsURL = staging.appendingPathComponent("hosts")
@@ -175,16 +209,7 @@ final class SystemSetupManager: @unchecked Sendable {
 
         guard commands.count > 2 else { return }
         try runPrivileged(script: commands.joined(separator: "\n"), in: staging)
-        if installPortService {
-            let deadline = Date().addingTimeInterval(3)
-            while Date() < deadline {
-                if portServiceStatus() == .enabled { return }
-                Thread.sleep(forTimeInterval: 0.15)
-            }
-            throw SystemSetupError.commandFailed(
-                "端口服务启动失败，80 或 443 可能已被其他应用占用"
-            )
-        }
+        if installPortService { try waitForPortService() }
     }
 
     func uninstallPortService() throws {
@@ -196,13 +221,20 @@ final class SystemSetupManager: @unchecked Sendable {
         /bin/launchctl bootout system/\(Self.serviceLabel) >/dev/null 2>&1 || true
         /bin/rm -f \(Self.installedHelperPath)
         /bin/rm -f \(Self.installedPlistPath)
+        # Without the service nobody answers .test, so the setting goes with it.
+        if /usr/bin/grep -qxF \(shellQuote(TestDomainSetup.marker)) \(TestDomainSetup.resolverPath) 2>/dev/null; then
+            /bin/rm -f \(TestDomainSetup.resolverPath)
+        fi
+        \(Self.flushDNSCommands.joined(separator: "\n"))
         """
         try runPrivileged(script: script, in: staging)
     }
 
-    func synchronizeHosts(rules: [GatewayRule]) throws {
+    func synchronizeHosts(rules: [GatewayRule], testDomainsCovered: Bool = false) throws {
         let current = try String(contentsOfFile: "/etc/hosts", encoding: .utf8)
-        let replacement = HostsFileReader.replacingManagedBlock(in: current, rules: rules)
+        let replacement = HostsFileReader.replacingManagedBlock(
+                in: current, rules: rules, testDomainsCovered: testDomainsCovered
+            )
         let staging = try makeStagingDirectory(prefix: "ovo-hosts")
         defer { try? FileManager.default.removeItem(at: staging) }
 

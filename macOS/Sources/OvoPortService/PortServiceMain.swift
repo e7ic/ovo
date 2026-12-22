@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Network
+import OvoLocalDNS
 
 private final class PortBridgeService: @unchecked Sendable {
     private struct Mapping {
@@ -10,6 +11,7 @@ private final class PortBridgeService: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "dev.ovo.port-service", qos: .userInitiated)
     private var listeners: [NWListener] = []
+    private var dnsServer: LocalDNSServer?
 
     func start() throws {
         let mappings = [
@@ -47,6 +49,17 @@ private final class PortBridgeService: @unchecked Sendable {
             listener.start(queue: queue)
             return listener
         }
+        queue.async { self.startDNS() }
+    }
+
+    /// A busy DNS port must not take the working 80/443 entry down with it.
+    private func startDNS() {
+        do {
+            dnsServer = try LocalDNSServer(queue: queue)
+        } catch {
+            fputs("OVO DNS is waiting for port \(TestDomainSetup.port): \(error)\n", stderr)
+            queue.asyncAfter(deadline: .now() + 5) { self.startDNS() }
+        }
     }
 }
 
@@ -66,6 +79,7 @@ private final class RawTCPBridge: @unchecked Sendable {
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var isFinished = false
+    private var remainingRetries = 10
 
     init(client: NWConnection, targetPort: UInt16, queue: DispatchQueue) {
         self.client = client
@@ -86,7 +100,13 @@ private final class RawTCPBridge: @unchecked Sendable {
             case .ready:
                 relay(from: client, to: upstream)
                 relay(from: upstream, to: client)
-            // `.waiting` is how a refused connection appears when OVO is not running.
+            case .waiting where remainingRetries > 0:
+                // A refused connection appears as `.waiting`. OVO closes its HTTPS
+                // listener for a moment while it changes certificates.
+                remainingRetries -= 1
+                queue.asyncAfter(deadline: .now() + 0.1) { [self] in
+                    if !lock.withLock({ isFinished }), case .waiting = upstream.state { upstream.restart() }
+                }
             case .waiting, .failed:
                 finish()
             default:

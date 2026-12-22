@@ -37,8 +37,8 @@ public enum HostsFileReader {
         return entries
     }
 
-    public static func managedBlock(for rules: [GatewayRule]) -> String {
-        let domains = Set(rules.filter(\.managesHosts).map(\.domain)).sorted()
+    public static func managedBlock(for rules: [GatewayRule], testDomainsCovered: Bool = false) -> String {
+        let domains = Set(rules.filter { $0.needsHostsRecord(testDomainsCovered: testDomainsCovered) }.map(\.domain)).sorted()
         guard !domains.isEmpty else { return "" }
 
         let lines = domains.map { "127.0.0.1 \($0)" }.joined(separator: "\n")
@@ -47,7 +47,8 @@ public enum HostsFileReader {
 
     public static func replacingManagedBlock(
         in content: String,
-        rules: [GatewayRule]
+        rules: [GatewayRule],
+        testDomainsCovered: Bool = false
     ) -> String {
         var output: [String] = []
         var insideManagedBlock = false
@@ -70,7 +71,7 @@ public enum HostsFileReader {
         while output.last?.isEmpty == true {
             output.removeLast()
         }
-        let block = managedBlock(for: rules)
+        let block = managedBlock(for: rules, testDomainsCovered: testDomainsCovered)
         if !block.isEmpty {
             if !output.isEmpty { output.append("") }
             output.append(block)
