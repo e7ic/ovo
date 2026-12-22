@@ -214,7 +214,7 @@ struct RunningServiceTests {
             recordSink: { _ in }
         )
         defer { gateway.stop() }
-        try await gateway.start(httpPort: gatewayPort)
+        try await gateway.start(port: gatewayPort)
         func answer() async throws -> String {
             try await exchange(port: gatewayPort, host: "shop.test", headers: "Accept: text/html\r\n")
         }

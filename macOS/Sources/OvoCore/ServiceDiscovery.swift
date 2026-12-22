@@ -102,12 +102,16 @@ public enum ServiceScanner {
         guard proc_name(pid, &buffer, UInt32(buffer.count)) > 0 else {
             return URL(fileURLWithPath: executablePath(pid)).lastPathComponent
         }
-        return String(cString: buffer)
+        return text(buffer)
     }
 
     private static func executablePath(_ pid: pid_t) -> String {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? text(buffer) : ""
+    }
+
+    private static func text(_ buffer: [CChar]) -> String {
+        String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     private static func processIdentifiers() -> [pid_t] {

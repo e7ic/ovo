@@ -113,9 +113,8 @@ final class AppModel: ObservableObject {
         sessionStore = SessionStore()
         certificateManager = LocalCertificateManager()
         systemSetupManager = SystemSetupManager()
-        serviceDirectory = ServiceDirectory(
-            scan: scan ?? (isPreviewMode ? { PreviewProjects.services } : ServiceScanner.scan)
-        )
+        let sampleScan: @Sendable () -> [DiscoveredService] = { PreviewProjects.services }
+        serviceDirectory = ServiceDirectory(scan: scan ?? (isPreviewMode ? sampleScan : ServiceScanner.scan))
 
         captureBodyLimitSelection = defaults.object(forKey: "captureBodyLimit") as? Int ?? 1
         corsOverrideEnabled = defaults.bool(forKey: "corsOverrideEnabled")
