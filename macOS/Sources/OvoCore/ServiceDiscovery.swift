@@ -272,11 +272,19 @@ public struct SiteSuggestion: Equatable, Sendable {
         "api", "app", "apps", "backend", "client", "docs", "frontend", "server", "src", "web", "website", "www",
     ]
 
+    /// Folders that only collect projects say nothing about the one inside.
+    private static let collections: Set<String> = [
+        "code", "coding", "desktop", "dev", "developer", "development", "documents", "downloads", "git", "github",
+        "programming", "projects", "repo", "repos", "repositories", "sites", "source", "src", "work", "workspace", "workspaces",
+    ]
+
     public init(projectPath: String, port: UInt16, existingDomains: Set<String>) {
         let components = projectPath.split(separator: "/").map(String.init)
         var name = components.last ?? "dev"
         // `shop/web` says more than `web`, and `shop/api` does not collide with it.
-        if Self.genericNames.contains(name.lowercased()), components.count > 3 {
+        if Self.genericNames.contains(name.lowercased()), components.count > 3,
+           !Self.collections.contains(components[components.count - 2].lowercased())
+        {
             name = "\(components[components.count - 2])-\(name)"
         }
         name = String(name.prefix(60))

@@ -751,7 +751,10 @@ struct MenuPanelView: View {
     }
 
     private var showsHostsLink: Bool {
-        model.hostsReadFailed || model.managedHostsRecords.contains { $0.status != .covered }
+        model.hostsReadFailed || model.managedHostsRecords.contains {
+            // The first setup writes `.test` names by itself, so there is nothing to manage yet.
+            $0.status != .covered && !($0.status == .pendingAdd && $0.domain.hasSuffix(".test"))
+        }
     }
 
     private func macRow(_ ready: Bool, _ title: String, _ detail: String, warns: Bool = false) -> some View {
@@ -783,7 +786,7 @@ struct MenuPanelView: View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("不以 .test 结尾的域名要写入系统 Hosts，才会指向这台 Mac。删除记录会保留地址，直到你恢复它。")
+                    Text("不以 .test 结尾的域名要写入系统 Hosts，才会指向这台 Mac。删除记录不会删除地址，但恢复之前它打不开。")
                         .font(.system(size: 12)).foregroundStyle(MenuColors.muted)
                     if model.hostsReadFailed {
                         infoNote("无法读取系统 Hosts，以下为上次读取的记录。请刷新成功后再应用。", icon: .warning)

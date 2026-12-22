@@ -126,6 +126,7 @@ struct SiteSuggestionTests {
         #expect(domain("\(home)/code/shop", existing: ["shop.test", "shop-2.test"]) == "shop-3.test")
         #expect(domain("\(home)/code/shop/web") == "shop-web.test")
         #expect(domain("\(home)/web") == "web.test")
+        #expect(domain("\(home)/code/docs") == "docs.test")
         #expect(domain("\(home)/code/商店") == "dev-3000.test")
         for path in ["\(home)/code/\(String(repeating: "long-", count: 30))", "\(home)/code/-x-"] {
             _ = try SiteConfigurationValidator.validate(name: "x", domain: domain(path), upstreamURL: "3000", existingRules: [])
