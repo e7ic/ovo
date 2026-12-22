@@ -1,0 +1,15 @@
+# Prototype Instructions
+
+User direction (2026-09-20): This is an OVO macOS-first interaction prototype, not the production Swift app. The supplied CleanMyMac screenshots fix the purple menu-bar visual direction: right main panel stays anchored; a 430 pt detail panel opens to its left with a 12 pt gap. Main panel / site detail / creation and simulated authorization / failure recovery are the current scope. Keep drafts on dismissal, use a single-panel fallback when narrow, and label simulated system operations clearly. Never modify system Hosts, certificates, or helper services from this prototype. Existing native and Rust sources must remain untouched.
+
+Icon direction (2026-09-20): The user explicitly requires a complete icon set generated with the imagegen skill, using the attached Explore screenshot as a style reference: rounded silhouettes, flat multicolor fills, two or three tonal regions, and clear small-size recognition on dark cards. Every pictographic icon in the prototype, including the OVO mark, must consume the generated PNG assets in `public/assets/icons/v1/` through `src/icons.jsx`; do not substitute Phosphor, emoji, hand-drawn SVG, or CSS pictograms. CSS status dots and native form controls remain UI primitives. Preserve the generated colors without monochrome filters. The `/icons.html` gallery previews all 23 assets at 56, 16, 24, and 32 px on dark gray and OVO purple surfaces.
+
+Icon refinement (2026-09-20): The user explicitly requested that only `docs` and `gateway` change to complete filled silhouettes. Both must use solid multicolor shapes, never hollow or outline-only forms. Preserve the other 21 icons. The user subsequently rejected the shield metaphor for `gateway` while retaining the filled style; the current gateway uses a solid two-color router device metaphor. The prototype and gallery append `?revision=router-3` to `gateway.png` and `?revision=filled-2-approved` to `docs.png` so the selected replacement assets refresh in browser caches. All other icon URLs remain unchanged.
+
+Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.
+
+Before making substantial visual changes, use the Product Design plugin's `get-context` skill when the visual source is unclear or no longer matches the current goal. When the user gives durable prototype-specific design feedback, preferences, or decisions, record them in `AGENTS.md`.
+
+When implementing from a selected generated mock, treat that image as the source of truth for layout, component anatomy, density, spacing, color, typography, visible content, and hierarchy.
+
+Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts/prepare-sites-build.mjs`, and `tests/sites-worker.test.mjs` intact so the same local prototype can be handed to Sites. Before a Sites handoff, run `npm run build` and `npm run test:sites`; the build must leave `dist/client/index.html`, `dist/server/index.js`, and `dist/.openai/hosting.json`.

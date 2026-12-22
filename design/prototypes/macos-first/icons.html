@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" type="image/png" href="/assets/icons/v1/ovo.png" />
+    <title>OVO · 多色图标</title>
+    <style>
+      :root { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif; color: #f4f3f5; background: #151517; font-synthesis: none; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 320px; --card: #232426; --card-line: #ffffff06; --muted: #929296; --secondary: #b2b1b9; --samples: #1b1c1e; }
+      body[data-surface="purple"] { background: #211335; --card: #412166; --card-line: #c6a8e918; --muted: #b6a2cc; --secondary: #d6c4e9; --samples: #30194a; }
+      button, a { -webkit-tap-highlight-color: transparent; }
+      button { font: inherit; cursor: pointer; }
+      a { color: inherit; }
+      a:focus-visible, button:focus-visible { outline: 2px solid #b1bdff; outline-offset: 4px; }
+      main { max-width: 1432px; padding: 32px 32px 24px; margin: 0 auto; }
+      .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 26px; }
+      .eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 1.4px; color: #9a96a5; margin: 0 0 8px; }
+      h1 { margin: 0; font-size: 29px; letter-spacing: -.8px; font-weight: 620; line-height: 1.2; }
+      .intro { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 8px 0 0; }
+      .tools { display: flex; align-items: center; gap: 16px; padding-top: 10px; }
+      .back-link { font-size: 12px; color: var(--secondary); text-underline-offset: 4px; text-decoration-color: #aaa0bc55; white-space: nowrap; }
+      .back-link:hover { color: #fff; }
+      .surface-switch { display: inline-flex; padding: 3px; gap: 3px; border: 1px solid #b9afcb25; border-radius: 9px; background: #08090c25; }
+      .surface-switch button { padding: 7px 11px; background: none; color: var(--muted); border: 0; border-radius: 6px; font-size: 11px; white-space: nowrap; }
+      .surface-switch button[aria-pressed="true"] { color: #fff; background: #b9a6d02b; box-shadow: 0 1px 3px #0002; }
+      .icon-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+      .icon-card { background: var(--card); border: 1px solid var(--card-line); border-radius: 18px; padding: 15px 16px 12px; min-width: 0; }
+      .icon-card img { object-fit: contain; flex-shrink: 0; vertical-align: middle; user-select: none; }
+      .hero-icon { display: block; width: 56px; height: 56px; margin-bottom: 9px; }
+      .icon-name { display: flex; align-items: baseline; gap: 7px; margin: 0; font-size: 13px; line-height: 1.4; font-weight: 580; }
+      .icon-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 10px; font-weight: 400; letter-spacing: -.2px; overflow-wrap: anywhere; }
+      .sizes { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: 12px; padding-top: 8px; border-top: 1px solid #d8cfee10; }
+      .sample { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; }
+      .sample span { font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .page-footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 20px; color: var(--muted); font-size: 10px; line-height: 1.6; }
+      .page-footer p { margin: 0; }
+      .page-footer strong { color: var(--secondary); font-weight: 500; }
+      @media (min-width: 1500px) { main { padding-top: 40px; } .icon-card { padding-top: 18px; padding-bottom: 14px; } }
+      @media (max-width: 1120px) { main { padding: 28px 24px 22px; } .icon-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+      @media (max-width: 760px) { .page-header { flex-direction: column; gap: 10px; margin-bottom: 22px; } .tools { width: 100%; justify-content: space-between; padding-top: 0; } .icon-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .page-footer { align-items: flex-start; flex-direction: column; gap: 6px; } }
+      @media (max-width: 540px) { main { padding: 24px 16px; } .icon-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .icon-card { border-radius: 16px; padding: 14px 12px 11px; } .icon-name { flex-direction: column; gap: 2px; } .sample { gap: 3px; } h1 { font-size: 27px; } .intro { font-size: 11px; } }
+    </style>
+  </head>
+  <body data-surface="dark">
+    <main>
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">OVO ICON COLLECTION / V1</p>
+          <h1>小图标，也有自己的色彩。</h1>
+          <p class="intro">23 枚多色图标 · 扁平色块 · 圆润轮廓 · ImageGen 生成</p>
+        </div>
+        <div class="tools">
+          <a class="back-link" href="/">返回交互原型</a>
+          <div class="surface-switch" role="group" aria-label="预览背景">
+            <button type="button" data-surface="dark" aria-pressed="true">深灰卡片</button>
+            <button type="button" data-surface="purple" aria-pressed="false">OVO 紫色</button>
+          </div>
+        </div>
+      </header>
+      <section class="icon-grid" aria-label="全部图标"></section>
+      <footer class="page-footer">
+        <p><strong>原尺寸预览</strong>　主图 56 px，细节预览 16 / 24 / 32 px。</p>
+        <p>独立 PNG 资产 · 项目目录 public/assets/icons/v1/</p>
+      </footer>
+    </main>
+    <script type="module">
+      const icons = [
+        ['ovo', 'OVO'], ['gateway', '本地网关'], ['studio', '工作室'],
+        ['api', '接口'], ['docs', '文档'], ['globe', '站点'],
+        ['lock', '安全证书'], ['link', '本机接入'], ['terminal', '终端'],
+        ['warning', '待处理'], ['success', '已就绪'], ['info', '说明'],
+        ['settings', '设置'], ['favorite', '收藏'], ['search', '搜索'],
+        ['copy', '复制'], ['open', '打开'], ['add', '添加'],
+        ['close', '关闭'], ['arrow-right', '继续'], ['refresh', '重新检查'],
+        ['pause', '暂停'], ['play', '恢复'],
+      ];
+      const grid = document.querySelector('.icon-grid');
+      for (const [key, name] of icons) {
+        const card = document.createElement('article');
+        card.className = 'icon-card';
+        const source = `/assets/icons/v1/${key}.png${key === 'gateway' ? '?revision=router-3' : key === 'docs' ? '?revision=filled-2-approved' : ''}`;
+        card.innerHTML = `<img class="hero-icon" src="${source}" alt="${name}图标" width="56" height="56" draggable="false" /><h2 class="icon-name">${name}<span class="icon-key">${key}</span></h2><div class="sizes">${[16, 24, 32].map(size => `<div class="sample"><img src="${source}" alt="" aria-hidden="true" width="${size}" height="${size}" draggable="false" /><span>${size}</span></div>`).join('')}</div>`;
+        grid.append(card);
+      }
+      for (const button of document.querySelectorAll('.surface-switch button')) {
+        button.addEventListener('click', () => {
+          document.body.dataset.surface = button.dataset.surface;
+          for (const other of document.querySelectorAll('.surface-switch button')) {
+            other.setAttribute('aria-pressed', String(other === button));
+          }
+        });
+      }
+    </script>
+  </body>
+</html>

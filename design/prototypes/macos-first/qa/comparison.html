@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>OVO · 参考交互与实现对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#112b39;color:#edf3fa;font:14px -apple-system,BlinkMacSystemFont,sans-serif;padding:28px}h1{font-size:22px;margin:0 0 8px}p{color:#aabfcc;line-height:1.7;margin:0 0 22px}.compare{display:grid;grid-template-columns:1fr 1fr;gap:24px}figure{margin:0;min-width:0}figcaption{margin:0 0 14px;font-size:15px}.frame{aspect-ratio:884/710;position:relative;overflow:hidden;background:#132b38;border-radius:14px}.frame img{position:absolute;width:100%;height:auto}.reference img{width:103.62%;left:-3.39%;top:-4.79%}.implementation img{width:162.896%;left:-60.86%;top:-13.66%}.note{font-size:12px;margin-top:14px;max-width:620px}
+</style>
+<h1>相同的面板交互，围绕本地开发重新组织内容</h1>
+<p>右侧主面板固定，左侧展开详情；保留紫色层次、卡片与选中态。图像按面板区域对齐，桌面和业务内容有意不同。</p>
+<div class="compare">
+<figure><figcaption>用户提供的交互参考</figcaption><div class="frame reference"><img src="../references/menu-expanded.png" alt="CleanMyMac 双面板参考"></div><p class="note">参考重点：菜单栏入口、双面板关系、紧凑卡片和层级。仅用于内部设计对照，未作为产品素材打包。</p></figure>
+<figure><figcaption>OVO · 已运行的交互原型</figcaption><div class="frame implementation"><img src="detail.png" alt="OVO 双面板原型"></div><p class="note">430 + 12 + 430 像素；主面板聚焦站点，详情承担编辑、连接检查与动作。移除与开发任务无关的系统指标。</p></figure>
+</div>
+</html>
