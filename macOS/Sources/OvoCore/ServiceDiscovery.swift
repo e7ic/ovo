@@ -285,7 +285,9 @@ public struct SiteSuggestion: Equatable, Sendable {
         let slug = name.lowercased()
             .components(separatedBy: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789").inverted)
             .filter { !$0.isEmpty }.joined(separator: "-")
-        let base = slug.isEmpty ? "dev-\(port)" : String(slug.prefix(50))
+        // Cutting a long name can leave a hyphen at the end, which no domain may have.
+        let base = slug.isEmpty
+            ? "dev-\(port)" : String(slug.prefix(50)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         var domain = "\(base).test"
         var suffix = 2
         while existingDomains.contains(domain) {

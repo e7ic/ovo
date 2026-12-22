@@ -924,7 +924,7 @@ struct MenuPanelView: View {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !value.isEmpty, value.unicodeScalars.allSatisfy({ $0.isASCII }) else { return "" }
         let slug = value.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
-        return slug.isEmpty ? "" : "\(String(slug.prefix(60))).test"
+        return slug.isEmpty ? "" : "\(String(slug.prefix(60)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))).test"
     }
 
     private func add(_ service: DiscoveredService) {
