@@ -667,6 +667,8 @@ final class AppModel: ObservableObject {
                 let shouldTrustCertificate = requiresHTTPSCertificate && !isCertificateTrusted
                 var certificateURL: URL?
                 if shouldTrustCertificate {
+                    // The root may be a new one, so the running certificate is not reusable.
+                    activeHTTPSDomains = []
                     certificateURL = try await Task.detached { [certificateManager] in
                         try certificateManager.createRootIfNeeded()
                         return certificateManager.rootCertificateURL

@@ -1,8 +1,8 @@
 # OVO 产品重构方案
 
-2026-12-22 · 待确认 · 原型：[design/prototypes/ovo-next](../design/prototypes/ovo-next/index.html)
+2026-12-22 · 方向已确认，第 1 步已实现 · 原型：[design/prototypes/ovo-next](../design/prototypes/ovo-next/index.html)
 
-确认后，本文取代 [macos-first-product-design.md](macos-first-product-design.md) 中与之冲突的部分。这里写的是目标，不代表已经实现。
+本文取代 [macos-first-product-design.md](macos-first-product-design.md) 中与之冲突的部分。这里写的是目标，已实现的部分以“实施顺序”中的标注为准。
 
 ## 结论
 
@@ -54,7 +54,7 @@
 
 只对浏览器页面请求返回 HTML，API 请求返回简短的 503。页面上不放任何控制按钮，避免其他网页借它操作 OVO。
 
-现有风险：`HTTPGateway.swift` 和 `PortServiceMain.swift` 只处理连接的 `.failed`。Apple 开发者论坛有连接被拒绝后停在 `.waiting` 的实例，因此现在很可能一直转圈。需要在 Mac 上复现。
+原来的 `HTTPGateway.swift` 和 `PortServiceMain.swift` 只处理连接的 `.failed`，而连接被拒绝时 Network.framework 停在 `.waiting`，浏览器会一直等。第 1 步已处理。端口服务的修正要等重新安装该服务后才生效，会随第 2 步一起更新。
 
 ### 5. 五个系统概念合成“这台 Mac”
 
@@ -88,12 +88,12 @@
 
 | 步骤 | 内容 | 完成标准 |
 |---|---|---|
-| 1. 地址总有回应 | `.waiting` 处理、等待页、暂停页、对应测试；暂停不再影响网关启动 | 停掉服务后 1 秒内看到等待页；暂停站点后可以重启网关 |
+| 1. 地址总有回应（已实现） | `.waiting` 处理、等待页、暂停页、对应测试；暂停不再影响网关启动 | 停掉服务后 1 秒内看到等待页；暂停站点后可以重启网关 |
 | 2. 只授权一次 | DNS 应答、证书不断线更新、旧站点迁移 | 连加 5 个 `.test` 地址 0 次密码，已有 WebSocket 不断 |
 | 3. 认出项目 | 发现、跟随端口、新首页、“这台 Mac” | 服务启动后 3 秒内出现在面板 |
 | 4. 能放心发布 | 完全移除、签名公证、CI、清理旧代码 | 干净的 Mac 上安装、使用、卸载都走通 |
 
-第 1 步不依赖其他决定，可以先做。
+第 1 步还包括：删除站点留下的 Hosts 记录不再阻止网关启动；请求系统授权时网关继续运行；用 HTTP 访问 HTTPS 站点时跳转。证书更新目前仍会短暂重启网关，不断线更新在第 2 步完成。
 
 ## 需要在 Mac 上验证的风险
 
@@ -106,8 +106,10 @@
 
 最接近的是 [portless](https://github.com/vercel-labs/portless)：给开发服务起固定的 `.localhost` 地址，但要用它的命令包住启动脚本。OVO 的区别是不改项目、不改启动方式，并且有界面。一次性域名设置参考 [puma-dev](https://github.com/puma/puma-dev)，端口发现参考 [LocalPort](https://github.com/HibiZA/LocalPort)。
 
-## 需要确认
+## 已确认的决定
 
-1. 停止开发 Rust/Slint 版。建议：是。
-2. 默认只推荐 `.test`，自定义域名作为可选项。建议：是。
-3. 允许 OVO 读取当前用户进程的名称、端口和工作目录。建议：是，数据只留在本机。
+2026-12-22 由产品负责人确认：
+
+1. 停止开发 Rust/Slint 版，代码移到归档分支，不删历史。
+2. 默认只推荐 `.test`，自定义域名作为可选项。
+3. 允许 OVO 读取当前用户进程的名称、端口和工作目录，数据只留在本机。
