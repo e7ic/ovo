@@ -26,6 +26,11 @@ public struct GatewayRule: Codable, Hashable, Identifiable, Sendable {
     public var displayName: String
     public var isFavorite: Bool
     public var iconName: String
+    /// The folder this site follows. `targetPort` is then the port it used last.
+    /// Nil means the site always connects to `targetPort`.
+    public var projectPath: String?
+    /// Ports of the same project that are known to be different services.
+    public var siblingPorts: [UInt16]
 
     public init(
         id: UUID = UUID(),
@@ -37,8 +42,12 @@ public struct GatewayRule: Codable, Hashable, Identifiable, Sendable {
         displayName: String? = nil,
         isFavorite: Bool = false,
         iconName: String = "globe",
-        managesHosts: Bool = true
+        managesHosts: Bool = true,
+        projectPath: String? = nil,
+        siblingPorts: [UInt16] = []
     ) {
+        self.projectPath = projectPath
+        self.siblingPorts = siblingPorts
         self.id = id
         self.domain = Self.normalized(domain)
         self.targetHost = targetHost
@@ -54,6 +63,7 @@ public struct GatewayRule: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, domain, targetHost, targetPort, scheme, isEnabled
         case displayName, isFavorite, iconName, managesHosts
+        case projectPath, siblingPorts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -69,6 +79,8 @@ public struct GatewayRule: Codable, Hashable, Identifiable, Sendable {
             ?? Self.defaultDisplayName(for: domain)
         isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         iconName = try values.decodeIfPresent(String.self, forKey: .iconName) ?? "globe"
+        projectPath = try values.decodeIfPresent(String.self, forKey: .projectPath)
+        siblingPorts = try values.decodeIfPresent([UInt16].self, forKey: .siblingPorts) ?? []
     }
 
     public var accessURL: URL? {

@@ -58,13 +58,13 @@ final class OvoAppDelegate: NSObject, NSApplicationDelegate {
         if let previewScreenObserver {
             NotificationCenter.default.removeObserver(previewScreenObserver)
         }
-        if model.isGatewayRunning { model.toggleGateway() }
+        model.stopGateway()
     }
 
     private func showPreviewWindow() {
         let expanded = ProcessInfo.processInfo.environment["OVO_PREVIEW_EXPANDED"] == "1"
             || CommandLine.arguments.contains("--preview-expanded")
-        if expanded { menuSession.selection = .gateway }
+        if expanded { menuSession.selection = .mac }
         let frame = previewFrame(hasDetail: menuSession.hasDetail)
         let rootView = MenuPanelView(model: model, session: menuSession) { [weak self] expanded in
             self?.resizePreviewWindow(expanded: expanded)

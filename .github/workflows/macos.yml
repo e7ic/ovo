@@ -25,6 +25,14 @@ jobs:
       - run: swift --version
       - run: swift build --build-tests
       - run: swift test --skip-build
+      # Images of the preview with sample data, for looking at panel changes.
+      - run: OVO_SNAPSHOT_DIR="$PWD/.build/snapshots" swift test --skip-build --filter PanelSnapshotTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panel-snapshots
+          path: macOS/.build/snapshots
+          include-hidden-files: true
+          retention-days: 7
       - run: ./Tools/package-app.sh
       # Changes system settings, which is acceptable only on this disposable machine.
       - name: Install the real port service and .test setting

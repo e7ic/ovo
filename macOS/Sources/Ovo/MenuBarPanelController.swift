@@ -124,9 +124,9 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
     }
 
     private func observeGatewayState() {
-        gatewayStateSubscription = model.$gatewayState
+        gatewayStateSubscription = Publishers.CombineLatest(model.$gatewayState, model.$entryConflict)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] _, _ in
                 self?.updateStatusItem()
             }
     }
@@ -136,6 +136,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         // Copy the shared image before changing its display size.
         let icon: OvoIcon
         switch model.gatewayState {
+        case _ where model.entryConflict != nil: icon = .warning
         case .failed: icon = .warning
         case .stopped: icon = .pause
         case .starting, .running: icon = .ovo
@@ -143,7 +144,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         let image = OvoGeneratedAssets.image(icon).copy() as! NSImage
         image.size = NSSize(width: 18, height: 18)
         button.image = image
-        button.toolTip = "OVO · 本地网关\(model.gatewayStatusText)"
+        button.toolTip = model.entryConflict == nil ? "OVO · 转发\(model.gatewayStatusText)" : "OVO · 有一件事需要你处理"
         button.setAccessibilityLabel(button.toolTip ?? "OVO")
     }
 
@@ -238,6 +239,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         panel.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKey()
+        model.setPanelVisible(true)
         if reducedMotion { return }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.22
@@ -269,6 +271,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
     private func finishDismissal() {
         panel.alphaValue = 1
         isDismissing = false
+        model.setPanelVisible(false)
     }
 
     private func setExpanded(_ expanded: Bool) {

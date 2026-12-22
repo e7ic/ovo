@@ -5,21 +5,15 @@ import OvoCore
 enum MenuSelection: Hashable {
     case site(UUID)
     case newSite
-    case gateway
-    case https
-    case access
+    case mac
     case hosts
-    case settings
 
     var title: String {
         switch self {
-        case .site: "站点详情"
-        case .newSite: "添加站点"
-        case .gateway: "本地网关"
-        case .https: "HTTPS"
-        case .access: "本机接入"
+        case .site: "地址详情"
+        case .newSite: "手动添加"
+        case .mac: "这台 Mac"
         case .hosts: "Hosts 记录"
-        case .settings: "设置"
         }
     }
 
@@ -38,15 +32,23 @@ struct SiteDraft: Equatable {
     var upstream = ""
     var https = true
     var iconName = "globe"
+    /// The followed folder, or nil for the port in `upstream`.
+    var projectPath: String?
 
     init() {}
 
     init(rule: GatewayRule) {
         name = rule.displayName
         domain = rule.domain
-        upstream = rule.upstreamURL?.absoluteString ?? "http://\(rule.targetHost):\(rule.targetPort)"
         https = rule.scheme == .https
         iconName = rule.iconName
+        projectPath = rule.projectPath
+        // A followed port changes by itself and must not turn into an unsaved edit.
+        if rule.projectPath == nil {
+            upstream = rule.targetHost == "localhost"
+                ? String(rule.targetPort)
+                : rule.upstreamURL.map { String($0.absoluteString.dropFirst("http://".count)) } ?? ""
+        }
     }
 }
 
@@ -61,11 +63,17 @@ final class MenuSession: ObservableObject {
     @Published var drafts: [String: SiteDraft] = [:]
     @Published var setupSiteID: UUID?
     @Published var hostsEditingSiteID: UUID?
-    @Published var notice: String?
+    @Published var notice: String? { didSet { undo = nil } }
+    private(set) var undo: (@MainActor () -> Void)?
     @Published var editorError: String?
-    @Published var searchFocusRequest = 0
+    @Published var isSearching = false
 
     var hasDetail: Bool { selection != nil }
+
+    func say(_ message: String, undo: (@MainActor () -> Void)? = nil) {
+        notice = message
+        self.undo = undo
+    }
 
     @discardableResult
     func dismissDetail() -> Bool {

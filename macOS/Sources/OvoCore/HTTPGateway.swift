@@ -39,6 +39,13 @@ public final class HTTPGateway: @unchecked Sendable {
         _ host: String,
         _ scheme: GatewayScheme
     ) async -> GatewayRule?
+    public enum Target: Equatable, Sendable {
+        case address(host: String, port: UInt16)
+        case notRunning(label: String)
+        case ambiguous(ports: [UInt16])
+    }
+    /// Resolves the service behind an enabled site for each new connection.
+    public typealias TargetLookup = @Sendable (_ rule: GatewayRule) async -> Target
     public typealias RecordSink = @Sendable (_ record: TrafficRecord) async -> Void
     public typealias StateSink = @Sendable (_ state: GatewayRuntimeState) async -> Void
 
@@ -51,6 +58,7 @@ public final class HTTPGateway: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.ovo.gateway", qos: .userInitiated)
     private let lock = NSLock()
     private let ruleLookup: RuleLookup
+    private let targetLookup: TargetLookup
     private let recordSink: RecordSink
     private let stateUpdates: AsyncStream<GatewayRuntimeState>.Continuation
     private struct ActiveListener {
@@ -74,10 +82,12 @@ public final class HTTPGateway: @unchecked Sendable {
 
     public init(
         ruleLookup: @escaping RuleLookup,
+        targetLookup: @escaping TargetLookup = { .address(host: $0.targetHost, port: $0.targetPort) },
         recordSink: @escaping RecordSink,
         stateSink: @escaping StateSink = { _ in }
     ) {
         self.ruleLookup = ruleLookup
+        self.targetLookup = targetLookup
         self.recordSink = recordSink
         // One consumer delivers states in order. Separate tasks could report an old
         // `.stopped` after the `.running` of a quick restart.
@@ -374,6 +384,7 @@ public final class HTTPGateway: @unchecked Sendable {
             options: currentOptions,
             servesHTTPS: servesHTTPS,
             ruleLookup: ruleLookup,
+            targetLookup: targetLookup,
             recordSink: recordSink,
             completionSink: { [weak self] in
                 self?.removeConnection(connectionID)
@@ -410,6 +421,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
     private let options: GatewayOptions
     private let servesHTTPS: Bool
     private let ruleLookup: HTTPGateway.RuleLookup
+    private let targetLookup: HTTPGateway.TargetLookup
     private let recordSink: HTTPGateway.RecordSink
     private let completionSink: @Sendable () -> Void
     private let startedAt = Date()
@@ -435,6 +447,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         options: GatewayOptions,
         servesHTTPS: Bool,
         ruleLookup: @escaping HTTPGateway.RuleLookup,
+        targetLookup: @escaping HTTPGateway.TargetLookup,
         recordSink: @escaping HTTPGateway.RecordSink,
         completionSink: @escaping @Sendable () -> Void
     ) {
@@ -445,6 +458,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         self.options = options
         self.servesHTTPS = servesHTTPS
         self.ruleLookup = ruleLookup
+        self.targetLookup = targetLookup
         self.recordSink = recordSink
         self.completionSink = completionSink
     }
@@ -498,9 +512,10 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         let rule = await ruleLookup(parsed.host, scheme)
         // Someone who types the bare address over HTTP should still reach an HTTPS site.
         let secureRule = rule == nil && scheme == .http ? await ruleLookup(parsed.host, .https) : nil
+        let target: HTTPGateway.Target? = if let rule, rule.isEnabled { await targetLookup(rule) } else { nil }
         queue.async { [self] in
             if let rule {
-                connectUpstream(parsed: parsed, rule: rule)
+                connectUpstream(parsed: parsed, rule: rule, target: target)
             } else if let secureRule {
                 matchedRule = secureRule
                 if !secureRule.isEnabled {
@@ -516,9 +531,9 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         }
     }
 
-    private func connectUpstream(parsed: ParsedHTTPRequestHead, rule: GatewayRule) {
+    private func connectUpstream(parsed: ParsedHTTPRequestHead, rule: GatewayRule, target: HTTPGateway.Target?) {
         matchedRule = rule
-        guard rule.isEnabled else {
+        guard rule.isEnabled, let target else {
             respond(with: .paused(host: parsed.host), to: parsed)
             return
         }
@@ -528,7 +543,19 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
             return
         }
 
-        guard let port = NWEndpoint.Port(rawValue: rule.targetPort) else {
+        let targetHost: String
+        let targetPort: UInt16
+        switch target {
+        case let .address(host, port):
+            (targetHost, targetPort) = (host, port)
+        case let .notRunning(label):
+            respond(with: .waiting(host: parsed.host, target: label), to: parsed)
+            return
+        case let .ambiguous(ports):
+            respond(with: .choosePort(host: parsed.host, ports: ports), to: parsed)
+            return
+        }
+        guard let port = NWEndpoint.Port(rawValue: targetPort) else {
             reject(status: 502, message: "Invalid target port")
             return
         }
@@ -536,7 +563,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.connectionTimeout = Self.connectionTimeoutSeconds
         let connection = NWConnection(
-            host: NWEndpoint.Host(rule.targetHost),
+            host: NWEndpoint.Host(targetHost),
             port: port,
             using: NWParameters(tls: nil, tcp: tcpOptions)
         )
@@ -566,7 +593,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
                 connection.stateUpdateHandler = nil
                 connection.cancel()
                 self.respond(
-                    with: .waiting(host: parsed.host, target: "\(rule.targetHost):\(rule.targetPort)"),
+                    with: .waiting(host: parsed.host, target: "\(targetHost):\(targetPort)"),
                     to: parsed
                 )
             default:

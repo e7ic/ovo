@@ -110,17 +110,6 @@ struct SettingsView: View {
                 }
                 .disabled(model.isSystemSetupWorking)
             }
-
-            Section("运行偏好") {
-                Toggle("启动应用后自动运行代理", isOn: Binding(
-                    get: { model.startGatewayAtLaunch },
-                    set: { model.updateStartAtLaunch($0) }
-                ))
-                Toggle("为本地开发覆盖 CORS 响应头", isOn: Binding(
-                    get: { model.corsOverrideEnabled },
-                    set: { model.updateCORSOverride($0) }
-                ))
-            }
         }
     }
 }

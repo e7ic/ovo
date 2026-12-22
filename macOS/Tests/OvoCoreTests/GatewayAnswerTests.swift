@@ -51,7 +51,8 @@ struct GatewayStatusPageTests {
 
     @Test
     func pagesOfferNoControlActions() throws {
-        for page in [GatewayStatusPage.waiting(host: "a.test", target: "x:1"), .paused(host: "a.test"), .unknown(host: "a.test")] {
+        for page in [GatewayStatusPage.waiting(host: "a.test", target: "x:1"), .paused(host: "a.test"), .unknown(host: "a.test"),
+                     .choosePort(host: "a.test", ports: [3_000, 5_173])] {
             let html = text(page, try request())
             #expect(!html.contains("<button") && !html.contains("<form") && !html.contains("<a "))
         }
@@ -378,7 +379,7 @@ private func unusedPort() throws -> UInt16 {
     return UInt16(bigEndian: address.sin_port)
 }
 
-private func exchange(port: UInt16, host: String, path: String = "/", headers: String) async throws -> String {
+func exchange(port: UInt16, host: String, path: String = "/", headers: String) async throws -> String {
     try await Task.detached {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw POSIXError(.ENOTSOCK) }

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import OvoCore
 import OvoLocalDNS
+import ServiceManagement
 import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
@@ -71,7 +72,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var isSavingSite = false
     @Published private(set) var isLoadingSites = true
     @Published private(set) var lastSavedSiteID: UUID?
-    @Published private(set) var siteDiagnostics: [UUID: SiteDiagnostic] = [:]
+    /// Running development services that no site uses yet.
+    @Published private(set) var discoveredServices: [DiscoveredService] = []
+    @Published private(set) var siteConnections: [UUID: SiteConnection] = [:]
+    @Published private(set) var ignoredProjects: Set<String> = []
+    /// Another program that keeps OVO's entry from starting.
+    @Published private(set) var entryConflict: PortStatus.Owner?
+    @Published private(set) var opensAtLogin = false
+    /// Tells the user that a site moved to another port by itself.
+    @Published var followMessage: String?
 
     let isPreviewMode: Bool
     private let ruleStore: RuleStore
@@ -83,17 +92,30 @@ final class AppModel: ObservableObject {
     private var ruleLoadFailed = false
     private var activeHTTPSDomains: Set<String> = []
     private var testDomainCheck: Task<Void, Never>?
+    private let serviceDirectory: ServiceDirectory
+    private var latestServices: [DiscoveredService] = []
+    private var checkedRules: Set<GatewayRule> = []
+    private var reachableRules: Set<GatewayRule> = []
+    private var isRefreshingServices = false
+    private var portWrite: Task<Void, Never>?
+    private var monitor: Task<Void, Never>?
+    private var isPanelVisible = false
+    private static let ignoredProjectsKey = "ignoredProjects"
     private static let testDomainsVerifiedKey = "testDomainsVerified"
-    private var diagnosticTasks: [UUID: Task<SiteDiagnostic, Never>] = [:]
-    private var diagnosticTracker = SiteDiagnosticRequestTracker()
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        scan: (@Sendable () -> [DiscoveredService])? = nil
+    ) {
         let defaults = UserDefaults.standard
         isPreviewMode = environment["OVO_PREVIEW"] == "1" || CommandLine.arguments.contains("--preview")
         ruleStore = RuleStore()
         sessionStore = SessionStore()
         certificateManager = LocalCertificateManager()
         systemSetupManager = SystemSetupManager()
+        serviceDirectory = ServiceDirectory(
+            scan: scan ?? (isPreviewMode ? { PreviewProjects.services } : ServiceScanner.scan)
+        )
 
         captureBodyLimitSelection = defaults.object(forKey: "captureBodyLimit") as? Int ?? 1
         corsOverrideEnabled = defaults.bool(forKey: "corsOverrideEnabled")
@@ -113,11 +135,40 @@ final class AppModel: ObservableObject {
             // Lets tests exercise a Mac where every site needs a Hosts record.
             testDomainsCovered = environment["OVO_PREVIEW_HOSTS_ONLY"] != "1"
             testDomainState = testDomainsCovered ? .installed : .ownedByAnotherTool
+            startGatewayAtLaunch = true
+            opensAtLogin = true
+            if environment["OVO_PREVIEW_CONFLICT"] == "1" {
+                portServiceStatus = .unavailable
+                entryConflict = PortStatus.Owner(port: 443, processName: "nginx")
+            }
+            if environment["OVO_PREVIEW_FIRST_RUN"] == "1" {
+                gatewayState = .stopped
+                portServiceStatus = .notInstalled
+                certificateStatus = "未生成"
+                isCertificateTrusted = false
+                isPortServiceCurrent = false
+                testDomainsCovered = false
+                testDomainState = .missing
+            }
+        } else {
+            ignoredProjects = Set(defaults.stringArray(forKey: Self.ignoredProjectsKey) ?? [])
         }
+        let isFirstRunPreview = isPreviewMode && environment["OVO_PREVIEW_FIRST_RUN"] == "1"
 
         gateway = HTTPGateway(
             ruleLookup: { [ruleStore] host, scheme in
                 await ruleStore.route(host: host, scheme: scheme)
+            },
+            targetLookup: { [weak self, ruleStore, serviceDirectory] rule in
+                guard rule.projectPath != nil else {
+                    return .address(host: rule.targetHost, port: rule.targetPort)
+                }
+                let target = await serviceDirectory.gatewayTarget(for: rule, rules: await ruleStore.all())
+                if case let .address(_, port) = target, port != rule.targetPort {
+                    // Remember the new port even while the panel is closed.
+                    Task { await self?.refreshServices() }
+                }
+                return target
             },
             recordSink: { _ in },
             stateSink: { [weak self] state in
@@ -126,7 +177,7 @@ final class AppModel: ObservableObject {
         )
         updateGatewayOptions()
 
-        Task { await bootstrap() }
+        Task { await bootstrap(isFirstRunPreview: isFirstRunPreview) }
     }
 
     var isGatewayRunning: Bool {
@@ -251,21 +302,38 @@ final class AppModel: ObservableObject {
 
     func toggleGateway() {
         guard !isLoadingSites, !isSavingSite, !ruleLoadFailed else { return }
+        updateStartAtLaunch(!isGatewayRunning)
         guard !isPreviewMode else {
             gatewayState = isGatewayRunning ? .stopped : .running(port: 80)
             return
         }
         if isGatewayRunning {
-            gateway.stop()
-            gatewayState = .stopped
+            stopGateway()
             return
         }
         Task { await startGateway(performSystemSetup: false) }
     }
 
+    /// Quitting stops forwarding without forgetting that the user wants it on.
+    func stopGateway() {
+        guard !isPreviewMode, isGatewayRunning else { return }
+        gateway.stop()
+        gatewayState = .stopped
+    }
+
     func completeSystemSetup() {
         guard !isLoadingSites, !isSavingSite, !ruleLoadFailed else { return }
-        guard !isPreviewMode else { return }
+        guard !isPreviewMode else {
+            portServiceStatus = .enabled
+            isPortServiceCurrent = true
+            testDomainState = .installed
+            testDomainsCovered = true
+            certificateStatus = "已生成并受信任"
+            isCertificateTrusted = true
+            gatewayState = .running(port: 80)
+            synchronizeHosts()
+            return
+        }
         // Running sites stay available while macOS asks for authorization.
         Task { await startGateway(performSystemSetup: true) }
     }
@@ -449,11 +517,19 @@ final class AppModel: ObservableObject {
         domain: String,
         upstreamURL: String,
         scheme: GatewayScheme = .https,
-        iconName: String = "globe"
+        iconName: String = "globe",
+        projectPath: String? = nil
     ) async -> Bool {
         do {
+            let isExistingProject = projectPath != nil && existingID != nil
+            // A following site finds its own port, starting from the one it has.
+            var upstream = isExistingProject
+                ? rules.first { $0.id == existingID }?.upstreamURL?.absoluteString ?? upstreamURL : upstreamURL
+            let digits = upstream.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Many development servers listen on ::1 only. The name reaches both addresses.
+            if UInt16(digits) != nil { upstream = "localhost:\(digits)" }
             let value = try SiteConfigurationValidator.validate(
-                name: displayName, domain: domain, upstreamURL: upstreamURL,
+                name: displayName, domain: domain, upstreamURL: upstream,
                 existingRules: rules, excludingID: existingID
             )
             let existing = rules.first { $0.id == existingID }
@@ -467,7 +543,12 @@ final class AppModel: ObservableObject {
                 scheme: scheme, isEnabled: existing?.isEnabled ?? true,
                 displayName: value.displayName, isFavorite: existing?.isFavorite ?? false,
                 iconName: ["studio", "api", "docs", "globe"].contains(iconName) ? iconName : "globe",
-                managesHosts: existing?.managesHosts ?? true
+                managesHosts: existing?.managesHosts ?? true,
+                projectPath: projectPath,
+                siblingPorts: projectPath != nil && projectPath == existing?.projectPath
+                    ? existing?.siblingPorts ?? []
+                    : latestServices.filter { projectPath != nil && $0.projectPath == projectPath }
+                        .map(\.port).filter { $0 != value.targetPort }
             )
             var updated = rules
             if let index = updated.firstIndex(where: { $0.id == rule.id }) {
@@ -506,6 +587,18 @@ final class AppModel: ObservableObject {
         return await persistSiteChanges(rules.filter { $0.id != id })
     }
 
+    /// Puts a deleted site back where it was.
+    @discardableResult
+    func restoreSite(_ rule: GatewayRule, at index: Int) async -> Bool {
+        guard !rules.contains(where: { $0.id == rule.id || $0.domain == rule.domain }) else {
+            errorMessage = "\(rule.domain) 已被另一个地址使用，没有恢复。"
+            return false
+        }
+        var updated = rules
+        updated.insert(rule, at: min(index, updated.count))
+        return await persistSiteChanges(updated)
+    }
+
     @discardableResult
     func toggleFavorite(id: UUID) async -> Bool {
         guard let index = rules.firstIndex(where: { $0.id == id }) else { return false }
@@ -514,26 +607,215 @@ final class AppModel: ObservableObject {
         return await persistSiteChanges(updated)
     }
 
-    func diagnostic(for id: UUID) -> SiteDiagnostic {
-        guard let rule = rules.first(where: { $0.id == id }) else { return .unchecked }
-        return rule.isEnabled ? siteDiagnostics[id] ?? .unchecked : .paused
+    // MARK: - Running projects
+
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        guard !isPreviewMode, !isLoadingSites else { return }
+        if visible, !isSystemReady { refreshSystemStatus() }
+        startMonitoring()
     }
 
-    func diagnoseSite(id: UUID) async {
-        guard !isPreviewMode, let rule = rules.first(where: { $0.id == id }) else { return }
-        diagnosticTasks[id]?.cancel()
-        guard rule.isEnabled else {
-            siteDiagnostics[id] = .paused
+    /// Looks often only while someone is looking. With the panel closed, the gateway
+    /// finds a moved port itself when a request arrives.
+    private func startMonitoring() {
+        monitor?.cancel()
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if isPanelVisible { await refreshServices() }
+                if portServiceStatus == .unavailable { await recheckEntry() }
+                let interval: UInt64 = isPanelVisible ? 2 : 15
+                try? await Task.sleep(nanoseconds: interval * 1_000_000_000)
+            }
+        }
+    }
+
+    func refreshServices(maximumAge: TimeInterval = 1) async {
+        guard !isLoadingSites, !isRefreshingServices else { return }
+        isRefreshingServices = true
+        defer { isRefreshingServices = false }
+        let services = await serviceDirectory.services(maximumAge: maximumAge)
+        let unseen = rules.filter { $0.isEnabled && $0.projectPath == nil && !Self.serves(services, $0) }
+        let reachable = isPreviewMode ? [] : await Task.detached {
+            unseen.filter { PortStatus.isListening(host: $0.targetHost, port: $0.targetPort) }
+        }.value
+        latestServices = services
+        checkedRules = Set(unseen)
+        reachableRules = Set(reachable)
+        applyServices()
+    }
+
+    private static func serves(_ services: [DiscoveredService], _ rule: GatewayRule) -> Bool {
+        services.contains {
+            $0.port == rule.targetPort && ($0.host == rule.targetHost || rule.targetHost == "localhost")
+        }
+    }
+
+    private func applyServices() {
+        followProjectPorts()
+        var connections: [UUID: SiteConnection] = [:]
+        for rule in rules {
+            if rule.projectPath != nil {
+                switch ServiceMatcher.target(for: rule, services: latestServices, rules: rules) {
+                case let .running(_, port): connections[rule.id] = .running(port: port)
+                case .notRunning: connections[rule.id] = .waiting
+                case let .ambiguous(ports): connections[rule.id] = .choosePort(ports)
+                }
+            } else if Self.serves(latestServices, rule) || reachableRules.contains(rule) {
+                connections[rule.id] = .running(port: rule.targetPort)
+            } else if checkedRules.contains(rule) || isPreviewMode {
+                connections[rule.id] = .waiting
+            }
+        }
+        if siteConnections != connections { siteConnections = connections }
+        let unclaimed = ServiceMatcher.unclaimed(services: latestServices, rules: rules, ignored: ignoredProjects)
+        if discoveredServices != unclaimed { discoveredServices = unclaimed }
+    }
+
+    /// Records where following sites are now. The gateway already uses the new port.
+    private func followProjectPorts() {
+        guard !ruleLoadFailed else { return }
+        var updated = rules
+        for index in updated.indices where updated[index].projectPath != nil {
+            guard case let .running(host, port) = ServiceMatcher.target(
+                for: updated[index], services: latestServices, rules: updated
+            ) else { continue }
+            updated[index].siblingPorts = ServiceMatcher.siblingPorts(
+                of: updated[index], connectedTo: port, services: latestServices
+            )
+            updated[index].targetHost = host
+            updated[index].targetPort = port
+        }
+        guard updated != rules else { return }
+        for (old, new) in zip(rules, updated) where old.targetPort != new.targetPort {
+            followMessage = "\(new.displayName) 换到了 :\(new.targetPort)，地址不变。"
+        }
+        rules = updated
+        guard !isPreviewMode else { return }
+        let previousWrite = portWrite
+        portWrite = Task { [ruleStore] in
+            await previousWrite?.value
+            try? await ruleStore.replace(with: updated)
+        }
+    }
+
+    func suggestion(for service: DiscoveredService) -> SiteSuggestion? {
+        service.projectPath.map {
+            SiteSuggestion(projectPath: $0, port: service.port, existingDomains: Set(rules.map(\.domain)))
+        }
+    }
+
+    @discardableResult
+    func addSite(for service: DiscoveredService) async -> Bool {
+        guard let suggestion = suggestion(for: service) else { return false }
+        let host = service.host.contains(":") ? "[\(service.host)]" : service.host
+        return await saveSite(
+            displayName: suggestion.name, domain: suggestion.domain,
+            upstreamURL: "\(host):\(service.port)", iconName: suggestion.iconName,
+            projectPath: service.projectPath
+        )
+    }
+
+    /// Settles which of a project's ports a site uses, and remembers the others.
+    @discardableResult
+    func choosePort(_ port: UInt16, id: UUID) async -> Bool {
+        guard let index = rules.firstIndex(where: { $0.id == id }),
+              let service = latestServices.first(where: {
+                  $0.port == port && $0.projectPath == rules[index].projectPath
+              })
+        else { return false }
+        var updated = rules
+        updated[index].siblingPorts = ServiceMatcher.siblingPorts(
+            of: updated[index], connectedTo: port, services: latestServices
+        )
+        updated[index].targetHost = service.host
+        updated[index].targetPort = port
+        return await persistSiteChanges(updated)
+    }
+
+    func candidatePorts(for rule: GatewayRule) -> [UInt16] {
+        ServiceMatcher.candidatePorts(for: rule, services: latestServices, rules: rules)
+    }
+
+    /// The project a site follows, or could follow because it runs on the site's port.
+    func project(for rule: GatewayRule) -> String? {
+        rule.projectPath ?? latestServices.first { $0.port == rule.targetPort && $0.projectPath != nil }?.projectPath
+    }
+
+    func setIgnored(_ ignored: Bool, project: String) {
+        if ignored { ignoredProjects.insert(project) } else { ignoredProjects.remove(project) }
+        saveIgnoredProjects()
+    }
+
+    func showIgnoredProjects() {
+        ignoredProjects = []
+        saveIgnoredProjects()
+    }
+
+    private func saveIgnoredProjects() {
+        if !isPreviewMode {
+            UserDefaults.standard.set(ignoredProjects.sorted(), forKey: Self.ignoredProjectsKey)
+        }
+        applyServices()
+    }
+
+    /// One answer to "does this address work", whatever part of the chain it is about.
+    func status(of rule: GatewayRule) -> SiteStatus {
+        guard rule.isEnabled else { return .paused }
+        guard portServiceStatus != .unavailable, entryConflict == nil else { return .unavailable }
+        guard isSiteReady(rule) else { return .needsSetup }
+        switch gatewayState {
+        case .starting: return .checking
+        case .stopped: return .paused
+        case .failed: return .unavailable
+        case .running: break
+        }
+        switch siteConnections[rule.id] {
+        case let .running(port): return .running(port: port)
+        case .waiting: return .waiting
+        case let .choosePort(ports): return .choosePort(ports)
+        case nil: return .checking
+        }
+    }
+
+    /// The entry service keeps retrying on its own. OVO finds out who is in the way,
+    /// and resumes forwarding once the port is free.
+    func recheckEntry() async {
+        guard !isPreviewMode else {
+            entryConflict = nil
+            portServiceStatus = .enabled
             return
         }
-        let ticket = diagnosticTracker.begin(rule: rule)
-        siteDiagnostics[id] = .checking
-        let task = Task { await SiteHealthProbe.check(rule: rule) }
-        diagnosticTasks[id] = task
-        let result = await task.value
-        guard diagnosticTracker.accept(ticket, currentRule: rules.first(where: { $0.id == id })) else { return }
-        siteDiagnostics[id] = result
-        diagnosticTasks[id] = nil
+        guard !isSystemSetupWorking else { return }
+        let (status, owner) = await Task.detached { [systemSetupManager] in
+            let status = systemSetupManager.portServiceStatus()
+            return (status, status == .notInstalled ? nil : PortStatus.entryOwner())
+        }.value
+        if entryConflict != owner { entryConflict = owner }
+        // A service that restarts every few seconds looks like it runs for a moment.
+        let actual = owner == nil ? status : .unavailable
+        if portServiceStatus != actual { portServiceStatus = actual }
+        if startGatewayAtLaunch, !isGatewayRunning, canStartGateway, !rules.isEmpty {
+            await startGateway(performSystemSetup: false)
+        }
+    }
+
+    func setOpensAtLogin(_ enabled: Bool) {
+        guard !isPreviewMode else {
+            opensAtLogin = enabled
+            return
+        }
+        do {
+            try LoginItem.setEnabled(enabled)
+        } catch {
+            errorMessage = "没能更改登录时启动：\(error.localizedDescription)"
+        }
+        opensAtLogin = LoginItem.isEnabled
+        if enabled, LoginItem.needsApproval {
+            errorMessage = "macOS 还没有允许 OVO 在登录时启动。请在“系统设置 › 通用 › 登录项”里打开 OVO。"
+        }
     }
 
     // Legacy workspace entry points share the validated, durable menu model.
@@ -572,20 +854,12 @@ final class AppModel: ObservableObject {
         }
         isSavingSite = true
         defer { isSavingSite = false }
+        await portWrite?.value
         do {
             if !isPreviewMode { try await ruleStore.replace(with: updated) }
-            let previous = rules
             rules = updated
-            for oldRule in previous {
-                let current = updated.first { $0.id == oldRule.id }
-                if current.map(SiteProbeRevision.init) != SiteProbeRevision(rule: oldRule) {
-                    diagnosticTasks[oldRule.id]?.cancel()
-                    diagnosticTasks[oldRule.id] = nil
-                    diagnosticTracker.invalidate(id: oldRule.id)
-                    siteDiagnostics[oldRule.id] = nil
-                }
-            }
             errorMessage = nil
+            applyServices()
             refreshHosts()
             await renewCertificateIfNeeded()
             return true
@@ -675,27 +949,29 @@ final class AppModel: ObservableObject {
         NSPasteboard.general.setString("\(scheme)://\(record.host)\(record.request.path)", forType: .string)
     }
 
-    private func bootstrap() async {
-        defer { isLoadingSites = false }
+    private func bootstrap(isFirstRunPreview: Bool) async {
+        await loadSites(isFirstRunPreview: isFirstRunPreview)
+        isLoadingSites = false
+        // Previews and tests refresh explicitly, so their state never changes on its own.
+        if isPreviewMode { await refreshServices() } else { startMonitoring() }
+    }
+
+    private func loadSites(isFirstRunPreview: Bool) async {
         if isPreviewMode {
-            rules = [
+            rules = isFirstRunPreview ? [] : [
                 GatewayRule(domain: "studio.test", targetPort: 5173, scheme: .https,
-                            displayName: "Studio", isFavorite: true, iconName: "studio"),
+                            displayName: "Studio", isFavorite: true, iconName: "studio",
+                            projectPath: PreviewProjects.folder("studio")),
                 GatewayRule(domain: "api.test", targetPort: 3001, scheme: .https,
-                            displayName: "API", iconName: "api"),
+                            displayName: "API", iconName: "api",
+                            projectPath: PreviewProjects.folder("shop-api")),
                 GatewayRule(domain: "docs.test", targetPort: 4321, scheme: .https,
-                            displayName: "文档", iconName: "docs"),
+                            displayName: "文档", iconName: "docs",
+                            projectPath: PreviewProjects.folder("docs")),
             ]
-            let previewTime = Date()
             hosts = HostsFileReader.parse(
                 HostsFileReader.managedBlock(for: rules, testDomainsCovered: testDomainsCovered)
             )
-            for rule in rules {
-                siteDiagnostics[rule.id] = rule.iconName == "api"
-                    ? .unreachable(message: "本地服务尚未启动，请启动开发服务后重试。", checkedAt: previewTime)
-                    : .responding(statusCode: 200, latencyMilliseconds: rule.iconName == "studio" ? 12 : 6,
-                                  checkedAt: previewTime)
-            }
             refreshHosts()
             return
         }
@@ -706,6 +982,7 @@ final class AppModel: ObservableObject {
             errorMessage = "加载站点失败：\(error.localizedDescription)"
         }
         refreshSystemStatus()
+        opensAtLogin = LoginItem.isEnabled
         savedSessions = (try? await sessionStore.savedSessions()) ?? []
         // A previously opted-in launch can start configured listeners. Installation,
         // certificate trust and Hosts writes still require the explicit setup action.
@@ -770,6 +1047,7 @@ final class AppModel: ObservableObject {
             }
 
             try await launchGateway()
+            if performSystemSetup { updateStartAtLaunch(true) }
         } catch {
             // Setup can partially succeed. Retain completed work and show the real
             // remaining steps instead of repeating installation on the next attempt.
@@ -871,7 +1149,10 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshPortServiceStatus() {
-        portServiceStatus = isPreviewMode ? .enabled : systemSetupManager.portServiceStatus()
+        guard !isPreviewMode else { return }
+        let status = systemSetupManager.portServiceStatus()
+        // Only a recheck can tell that a known conflict is over.
+        portServiceStatus = entryConflict != nil && status == .enabled ? .unavailable : status
     }
 
     private func refreshCertificateStatus() {

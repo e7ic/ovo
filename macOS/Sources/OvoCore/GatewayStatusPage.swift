@@ -8,6 +8,7 @@ public enum GatewayStatusPage: Equatable, Sendable {
     case waiting(host: String, target: String)
     case paused(host: String)
     case unknown(host: String)
+    case choosePort(host: String, ports: [UInt16])
 
     public static let headerName = "X-OVO-Status"
 
@@ -16,12 +17,13 @@ public enum GatewayStatusPage: Equatable, Sendable {
         case .waiting: "waiting"
         case .paused: "paused"
         case .unknown: "unknown"
+        case .choosePort: "choose-port"
         }
     }
 
     public var statusCode: Int {
         switch self {
-        case .waiting, .paused: 503
+        case .waiting, .paused, .choosePort: 503
         case .unknown: 404
         }
     }
@@ -31,6 +33,7 @@ public enum GatewayStatusPage: Equatable, Sendable {
         case let .waiting(host, _): "\(host) 在等你的服务"
         case let .paused(host): "\(host) 已暂停"
         case let .unknown(host): "\(host) 还没有设置"
+        case let .choosePort(host, _): "\(host) 需要选一个端口"
         }
     }
 
@@ -39,6 +42,8 @@ public enum GatewayStatusPage: Equatable, Sendable {
         case let .waiting(_, target): "\(target) 没有在运行。像平常一样启动它，这个页面会自动打开。"
         case .paused: "在菜单栏的 OVO 里恢复它，这个页面会自动打开。"
         case .unknown: "在菜单栏的 OVO 里添加这个地址，这个页面会自动打开。"
+        case let .choosePort(_, ports):
+            "这个项目同时开着 \(ports.map(String.init).joined(separator: "、")) 端口。在菜单栏的 OVO 里选择一个，这个页面会自动打开。"
         }
     }
 

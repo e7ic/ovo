@@ -27,7 +27,6 @@ struct MenuPanelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @AccessibilityFocusState private var detailHeadingFocused: Bool
-    @State private var deleteCandidate: GatewayRule?
     @State private var displayedSelection: MenuSelection?
     @State private var detailVisible = false
     @State private var transitionRevision = 0
@@ -53,6 +52,7 @@ struct MenuPanelView: View {
         guard let rule = selectedRule else { return false }
         return editingDraft != SiteDraft(rule: rule)
     }
+    private var isBusy: Bool { model.isSavingSite || model.isGatewayBusy || model.isLoadingSites }
 
     var body: some View {
         let revision = transitionRevision
@@ -97,7 +97,7 @@ struct MenuPanelView: View {
             session.editorError = nil
             transitionDetail()
         }
-        .onChange(of: session.searchFocusRequest) { _ in searchFocused = true }
+        .onChange(of: session.isSearching) { if $0 { searchFocused = true } }
         .background(shortcuts)
         .alert("OVO", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -107,25 +107,10 @@ struct MenuPanelView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .confirmationDialog("删除这个站点？", isPresented: Binding(
-            get: { deleteCandidate != nil },
-            set: { if !$0 { deleteCandidate = nil } }
-        ), titleVisibility: .visible) {
-            if let rule = deleteCandidate {
-                Button("删除 \(rule.displayName)", role: .destructive) {
-                    Task {
-                        if await model.deleteSite(id: rule.id) {
-                            session.clearDraft(for: rule.id)
-                            session.selection = model.hostsNeedSync ? .hosts : nil
-                            session.notice = model.hostsNeedSync ? "站点已删除，其他站点不受影响。它的域名记录可以稍后清理。" : "站点已删除。"
-                        }
-                        deleteCandidate = nil
-                    }
-                }
-            }
-            Button("保留站点", role: .cancel) { deleteCandidate = nil }
-        } message: {
-            Text("只移除这个站点，其他站点不受影响。本机的域名记录可以稍后在 Hosts 记录中清理。")
+        .onChange(of: model.followMessage) { message in
+            guard let message else { return }
+            session.say(message)
+            model.followMessage = nil
         }
     }
 
@@ -153,15 +138,17 @@ struct MenuPanelView: View {
 
     private var shortcuts: some View {
         Group {
-            Button("添加站点") { session.selection = .newSite }
+            Button("手动添加") { session.selection = .newSite }
                 .keyboardShortcut("n", modifiers: .command)
-            Button("搜索站点") {
+            Button("搜索地址") {
+                guard !model.rules.isEmpty else { return }
                 if session.compactLayout { session.selection = nil }
+                session.isSearching = true
                 searchFocused = true
             }.keyboardShortcut("f", modifiers: .command)
             Button("保存更改") { saveDraft() }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(session.selection?.draftKey == nil || model.isSavingSite || model.isGatewayBusy || model.isLoadingSites)
+                .disabled(session.selection?.draftKey == nil || isBusy)
         }
         .hidden()
         .accessibilityHidden(true)
@@ -169,91 +156,81 @@ struct MenuPanelView: View {
 
     private var mainPanel: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    (Text("OVO ").fontWeight(.bold) + Text("本地开发").fontWeight(.semibold))
-                        .font(.system(size: 20))
-                    Text("让每一个开发地址，都好用。")
-                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+            HStack(alignment: .center, spacing: 12) {
+                GeneratedIcon(.ovo, size: 44)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("OVO").font(.system(size: 20, weight: .bold))
+                    Text(model.summaryText).font(.system(size: 12)).foregroundStyle(MenuColors.muted)
                 }
-                Spacer()
-                GeneratedIcon(.ovo, size: 49)
+                Spacer(minLength: 4)
+                if model.isGatewayBusy { ProgressView().controlSize(.small).tint(MenuColors.cyan) }
+                if !model.rules.isEmpty {
+                    iconButton(.search, session.isSearching ? "关闭搜索" : "搜索地址", size: 20) {
+                        session.isSearching.toggle()
+                        if !session.isSearching { session.query = "" }
+                    }
+                }
             }
-            .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 16)
+            .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 14)
 
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 14) {
-                    gatewayCard
-                    HStack {
-                        Text("我的站点").font(.system(size: 14, weight: .semibold))
-                        Text("\(model.rules.count)").foregroundStyle(MenuColors.muted)
-                        Spacer()
-                        Text("仅本机").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
-                    }.padding(.horizontal, 4)
-                    if !model.rules.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    if session.isSearching {
                         HStack(spacing: 8) {
                             GeneratedIcon(.search, size: 16)
-                            TextField("搜索站点或地址", text: $session.query)
+                            TextField("搜索名称或域名", text: $session.query)
                                 .textFieldStyle(.plain).focused($searchFocused)
-                                .accessibilityLabel("搜索站点")
-                            Text("⌘ F").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
+                                .accessibilityLabel("搜索地址")
+                                .onAppear { searchFocused = true }
                         }
                         .padding(10).background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                     }
+                    if let problem = homeProblem { problemCard(problem) }
                     if model.isLoadingSites {
-                        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在读取站点…").foregroundStyle(MenuColors.muted) }
+                        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在读取地址…").foregroundStyle(MenuColors.muted) }
                             .frame(maxWidth: .infinity).padding(.vertical, 40)
-                    } else if model.rules.isEmpty {
-                        emptyState
-                    } else if visibleRules.isEmpty {
-                        VStack(spacing: 10) {
-                            GeneratedIcon(.search, size: 30)
-                            Text("没有找到站点").fontWeight(.medium)
-                            Button("清除搜索") { session.query = "" }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 28)
                     } else {
-                        VStack(spacing: 7) {
-                            ForEach(visibleRules) { siteRow($0) }
+                        if !model.discoveredServices.isEmpty {
+                            sectionTitle("发现正在运行的服务")
+                            VStack(spacing: 7) {
+                                ForEach(model.discoveredServices) { discoveredRow($0) }
+                            }
                         }
-                    }
-                    HStack(spacing: 8) {
-                        capability(.https, icon: .lock, title: "HTTPS", subtitle: model.isCertificateTrusted ? "本机证书受信任" : "尚未配置")
-                        capability(.access, icon: .link, title: "本机接入", subtitle: model.hostsNeedSync ? "域名记录待同步" : model.testDomainsCovered ? ".test 免密码可用" : model.isPortServiceEnabled ? "本机入口已启用" : "等待配置")
-                    }
-                    if !model.isSystemReady, !model.rules.isEmpty {
-                        Button { session.selection = .gateway } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                GeneratedIcon(.warning, size: 23)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("完成本机配置，让地址可用").font(.system(size: 12, weight: .semibold))
-                                    Text("查看所需的域名、入口和证书配置。")
-                                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                                }
-                                Spacer(minLength: 0)
-                                GeneratedIcon(.arrowRight, size: 16)
-                            }.padding(13).background(MenuColors.surface, in: RoundedRectangle(cornerRadius: 10))
-                        }.buttonStyle(.plain)
-                    }
-                    if let notice = session.notice {
-                        HStack(alignment: .top, spacing: 7) {
-                            GeneratedIcon(.info, size: 16)
-                            Text(notice).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                            Spacer(minLength: 0)
-                            iconButton(.close, "关闭提示", size: 12) { session.notice = nil }
-                        }.padding(.horizontal, 3)
+                        if !model.rules.isEmpty {
+                            sectionTitle("我的地址")
+                            if visibleRules.isEmpty {
+                                Text("没有匹配的地址。").font(.system(size: 12)).foregroundStyle(MenuColors.muted).padding(.horizontal, 4)
+                            }
+                            VStack(spacing: 7) {
+                                ForEach(visibleRules) { siteRow($0) }
+                            }
+                        } else if model.discoveredServices.isEmpty {
+                            emptyState
+                        }
                     }
                 }.padding(.horizontal, 12).padding(.bottom, 16)
             }
-            footer {
-                Button { session.selection = .newSite } label: {
-                    HStack(spacing: 8) {
-                        GeneratedIcon(.add, size: 19)
-                        Text("添加站点").fontWeight(.semibold)
-                        Spacer()
-                        Text("⌘ N").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
+            if let notice = session.notice {
+                HStack(spacing: 10) {
+                    Text(notice).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let undo = session.undo {
+                        Button("撤销") { session.notice = nil; undo() }
+                            .buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
                     }
-                }.buttonStyle(.plain)
-                iconButton(.settings, "OVO 设置", size: 22) { session.select(.settings) }
+                    iconButton(.close, "关闭提示", size: 12) { session.notice = nil }
+                }
+                .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.22))
+            }
+            footer {
+                Button { session.select(.newSite) } label: {
+                    HStack(spacing: 7) { GeneratedIcon(.add, size: 17); Text("手动添加") }
+                }.buttonStyle(MenuActionStyle(primary: false))
+                Spacer()
+                Button { session.select(.mac) } label: {
+                    HStack(spacing: 7) { GeneratedIcon(.settings, size: 17); Text("这台 Mac") }
+                }.buttonStyle(MenuActionStyle(primary: false))
             }
         }
         .overlay(alignment: .top) {
@@ -267,51 +244,80 @@ struct MenuPanelView: View {
         .accessibilityElement(children: .contain).accessibilityLabel("OVO 主面板")
     }
 
-    private var gatewayCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button { session.select(.gateway) } label: {
-                    HStack(spacing: 8) {
-                        GeneratedIcon(.gateway, size: 25)
-                        Text(model.rules.isEmpty ? "准备好你的第一个地址" : model.isGatewayRunning ? "本地网关已开启" : "本地网关\(model.gatewayStatusText)")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                }.buttonStyle(.plain)
-                Spacer(minLength: 2)
-                if model.isGatewayBusy {
-                    ProgressView().controlSize(.small).tint(MenuColors.cyan)
-                } else {
-                    iconButton(model.isGatewayRunning ? .pause : .play, model.isGatewayRunning ? "暂停全部转发" : "开启本地网关", size: 18) {
-                        if model.isGatewayRunning || model.isSystemReady { model.toggleGateway() }
-                        else { session.selection = .gateway }
-                    }.disabled(model.rules.isEmpty || model.isLoadingSites)
-                }
-            }
-            Text(gatewaySummary).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-        }
-        .padding(14)
-        .background(Color.white.opacity(0.105), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(MenuColors.line, lineWidth: 0.5))
+    private struct HomeProblem {
+        let title: String
+        let detail: String
+        let action: String
+        var resumes = false
     }
 
-    private var gatewaySummary: String {
-        if model.rules.isEmpty { return "添加站点后，OVO 会引导你完成配置。" }
-        if model.isGatewayBusy { return "正在应用你确认的本机配置…" }
-        if !model.isGatewayRunning { return "地址与配置已保留，开启后继续使用。" }
-        let enabled = model.rules.filter(\.isEnabled)
-        let checked = enabled.filter { if case .responding = model.diagnostic(for: $0.id) { return true }; return false }.count
-        return "\(enabled.count) 个站点已启用 · \(checked) 个目标已响应"
+    /// At most one thing to fix, and only once there is an address it affects.
+    private var homeProblem: HomeProblem? {
+        guard !model.rules.isEmpty, !model.isLoadingSites, !model.isGatewayBusy else { return nil }
+        if let owner = model.entryConflict {
+            return HomeProblem(
+                title: "\(owner.port) 端口被 \(owner.processName ?? "另一个程序") 占用",
+                detail: "你的地址暂时打不开。退出它之后，OVO 会自己恢复。", action: "查看处理方法"
+            )
+        }
+        if model.portServiceStatus == .unavailable {
+            return HomeProblem(title: "80 和 443 入口没有在运行", detail: "你的地址暂时打不开，OVO 正在重试。", action: "查看")
+        }
+        if !model.isSystemReady {
+            return HomeProblem(title: "还差一步设置", detail: "看一下要改动什么，确认后地址就能打开。", action: "去设置")
+        }
+        if case .failed = model.gatewayState {
+            return HomeProblem(title: "转发没有在运行", detail: "你的地址暂时打不开。", action: "重新开始", resumes: true)
+        }
+        if !model.isGatewayRunning {
+            return HomeProblem(title: "全部地址已暂停", detail: "恢复后，地址会继续使用原来的设置。", action: "恢复", resumes: true)
+        }
+        return nil
+    }
+
+    private func problemCard(_ problem: HomeProblem) -> some View {
+        warningCard(problem.title, problem.detail) {
+            Button(problem.action) {
+                if problem.resumes { model.toggleGateway() } else { session.selection = .mac }
+            }.buttonStyle(MenuActionStyle(primary: false))
+        }
     }
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            GeneratedIcon(.globe, size: 52)
-            Text("第一个站点，从这里开始").font(.system(size: 16, weight: .semibold))
-            Text("把 localhost:5173\n变成你熟悉的开发地址。")
+            GeneratedIcon(.terminal, size: 48)
+            Text("启动你的开发服务").font(.system(size: 16, weight: .semibold))
+            Text("像平常一样运行 npm run dev，\nOVO 会在这里显示它。")
                 .font(.system(size: 12)).foregroundStyle(MenuColors.muted).multilineTextAlignment(.center)
-            Button("添加第一个站点") { session.selection = .newSite }
-                .buttonStyle(MenuActionStyle(primary: false))
-        }.frame(maxWidth: .infinity).padding(.vertical, 30)
+        }.frame(maxWidth: .infinity).padding(.vertical, 44)
+    }
+
+    private func discoveredRow(_ service: DiscoveredService) -> some View {
+        let name = model.suggestion(for: service)?.name
+        return HStack(spacing: 12) {
+            GeneratedIcon(.terminal, size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name ?? "Docker 里的服务").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(sourceText(service))
+                    .font(.system(size: 11)).foregroundStyle(MenuColors.muted).lineLimit(1).truncationMode(.middle)
+                    .help(service.projectPath ?? "")
+            }
+            Spacer(minLength: 0)
+            Button("忽略") { ignore(service, name: name ?? ":\(service.port)") }
+                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(MenuColors.muted)
+                .accessibilityLabel("忽略 \(name ?? "端口 \(service.port)")")
+            Button(name == nil ? "起名…" : "添加") { add(service) }
+                .buttonStyle(MenuActionStyle(primary: true)).disabled(isBusy)
+                .accessibilityLabel("添加 \(name ?? "端口 \(service.port)")")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 11)
+        .background(MenuColors.surface, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(MenuColors.line, lineWidth: 0.5))
+    }
+
+    private func sourceText(_ service: DiscoveredService) -> String {
+        guard let project = service.projectPath else { return ":\(service.port) · 需要你起个名字" }
+        return "\(service.processName) · :\(service.port) · \(folderText(project))"
     }
 
     private func siteRow(_ rule: GatewayRule) -> some View {
@@ -325,282 +331,464 @@ struct MenuPanelView: View {
                             if rule.isFavorite { GeneratedIcon(.favorite, size: 12) }
                         }
                         Text(rule.domain).font(.system(size: 11)).foregroundStyle(MenuColors.muted).lineLimit(1)
-                        HStack(spacing: 8) {
-                            statusLabel(rule)
-                            Text(":\(String(rule.targetPort))").foregroundStyle(MenuColors.muted)
-                        }.font(.system(size: 10))
+                        statusLabel(rule).font(.system(size: 11))
                     }
                     Spacer(minLength: 0)
                 }.padding(.leading, 12).padding(.vertical, 12).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("查看 \(rule.displayName) 站点")
+            .accessibilityLabel("查看 \(rule.displayName)，\(model.status(of: rule).text)")
             .accessibilityValue(session.selection == .site(rule.id) ? "已展开" : "已收起")
-            iconButton(.open, "打开 \(rule.displayName)", size: 19) { openSite(rule) }
+            iconButton(.open, "在浏览器打开 \(rule.displayName)", size: 19) { openSite(rule) }
                 .padding(.trailing, 10)
         }
         .background(MenuColors.surface, in: RoundedRectangle(cornerRadius: 11))
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(session.selection == .site(rule.id) ? MenuColors.cyan : MenuColors.line, lineWidth: session.selection == .site(rule.id) ? 1.3 : 0.5))
         .contextMenu {
-            Button("复制访问地址") { copyAddress(rule) }
-            Button(rule.isFavorite ? "取消收藏" : "收藏站点") { Task { _ = await model.toggleFavorite(id: rule.id) } }
-            Button(rule.isEnabled ? "暂停站点" : "恢复站点") { Task { _ = await model.setSiteEnabled(!rule.isEnabled, id: rule.id) } }
+            Button("复制地址") { copyAddress(rule) }
+            Button(rule.isFavorite ? "取消置顶" : "置顶") { Task { _ = await model.toggleFavorite(id: rule.id) } }
+            Button(rule.isEnabled ? "暂停" : "恢复") { togglePause(rule) }
             Divider()
-            Button("删除站点…", role: .destructive) { deleteCandidate = rule }
+            Button("删除", role: .destructive) { delete(rule) }
         }
-    }
-
-    private func capability(_ selection: MenuSelection, icon: OvoIcon, title: String, subtitle: String) -> some View {
-        Button { session.select(selection) } label: {
-            HStack(spacing: 9) {
-                GeneratedIcon(icon, size: 24)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 12, weight: .semibold))
-                    Text(subtitle).font(.system(size: 10)).foregroundStyle(MenuColors.muted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(MenuColors.surface, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
     }
 
     private var detailPanel: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 if session.compactLayout {
                     Button { session.dismissDetail() } label: {
                         GeneratedIcon(.arrowRight, size: 18).rotationEffect(.degrees(180))
                     }.buttonStyle(.plain).accessibilityLabel("返回主面板")
                 }
-                Text(displayedSelection?.title ?? "站点详情").font(.system(size: 18, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader).accessibilityFocused($detailHeadingFocused)
-                if isDirty { Text("未保存").font(.system(size: 10)).foregroundStyle(MenuColors.amber) }
-                Spacer()
+                GeneratedIcon(detailIcon, size: 34)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(selectedRule?.displayName ?? displayedSelection?.title ?? "地址详情")
+                        .font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                        .accessibilityAddTraits(.isHeader).accessibilityFocused($detailHeadingFocused)
+                    if let rule = selectedRule {
+                        statusLabel(rule).font(.system(size: 11))
+                    } else {
+                        Text(detailSubtitle).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let rule = selectedRule {
+                    iconButton(.favorite, rule.isFavorite ? "取消置顶" : "置顶", size: 21) {
+                        Task { _ = await model.toggleFavorite(id: rule.id) }
+                    }.opacity(rule.isFavorite ? 1 : 0.45).disabled(model.isSavingSite)
+                }
                 iconButton(.close, "收起详情", size: 18) { session.dismissDetail() }
-            }.padding(22)
+            }.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
             if displayedSelection == .newSite {
-                editorPanel(rule: nil)
+                newSitePanel
             } else if let rule = selectedRule {
-                editorPanel(rule: rule)
-            } else if displayedSelection == .settings {
-                settingsPanel
+                sitePanel(rule)
             } else if displayedSelection == .hosts {
                 hostsPanel
             } else {
-                systemPanel
+                macPanel
             }
         }
         .modifier(MenuPanelSurface(width: session.panelWidth, height: session.panelHeight, detail: true))
         .accessibilityElement(children: .contain).accessibilityLabel("详情面板")
     }
 
-    private func editorPanel(rule: GatewayRule?) -> some View {
-        VStack(spacing: 0) {
+    private var detailIcon: OvoIcon {
+        if let rule = selectedRule { return siteIcon(rule) }
+        switch displayedSelection {
+        case .newSite: return .add
+        case .hosts: return .docs
+        default: return .gateway
+        }
+    }
+
+    private var detailSubtitle: String {
+        switch displayedSelection {
+        case .newSite: return "用于没有自动出现的服务"
+        case .hosts: return "自定义域名写在这里"
+        default: break
+        }
+        if model.isSystemSetupWorking { return "正在应用设置…" }
+        if model.entryConflict != nil || model.portServiceStatus == .unavailable { return "需要处理" }
+        return model.isSystemReady && !model.canEnableTestDomains ? "一切就绪" : "还没有设置完"
+    }
+
+    // MARK: - One address
+
+    private func sitePanel(_ rule: GatewayRule) -> some View {
+        let draft = editingDraft
+        let problem = draftProblem(draft, excluding: rule.id)
+        return VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 17) {
-                    if let rule {
-                        HStack(spacing: 10) {
-                            GeneratedIcon(siteIcon(rule), size: 40)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(rule.displayName).font(.system(size: 18, weight: .semibold))
-                                statusLabel(rule).font(.system(size: 11))
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text(rule.accessURL?.absoluteString ?? rule.domain)
+                            .font(.system(size: 14, weight: .semibold)).textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        iconButton(.copy, "复制地址", size: 19) { copyAddress(rule) }
+                    }.padding(14).menuCard()
+
+                    siteAdvice(rule)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("连接到").font(.system(size: 11, weight: .medium)).foregroundStyle(MenuColors.muted)
+                        HStack(alignment: .top, spacing: 8) {
+                            if let project = model.project(for: rule) {
+                                targetChoice("跟随项目", "\(folderText(project))\n端口变了自动跟上", selected: draft.projectPath != nil) {
+                                    updateDraft(for: rule) {
+                                        $0.projectPath = project
+                                        $0.upstream = SiteDraft(rule: rule).upstream
+                                    }
+                                }
                             }
-                            Spacer()
-                            iconButton(.favorite, rule.isFavorite ? "取消收藏" : "收藏站点", size: 23) {
-                                Task { _ = await model.toggleFavorite(id: rule.id) }
-                            }.opacity(rule.isFavorite ? 1 : 0.45).disabled(model.isSavingSite)
+                            targetChoice("固定端口", "始终连接你填写的端口", selected: draft.projectPath == nil) {
+                                updateDraft(for: rule) {
+                                    $0.projectPath = nil
+                                    if $0.upstream.isEmpty { $0.upstream = String(rule.targetPort) }
+                                }
+                            }
                         }
+                    }
+                    if draft.projectPath == nil {
+                        formField("端口", placeholder: "8080", text: draftBinding(\.upstream, rule: rule))
+                    }
+                    formField("名称", placeholder: "例如 Studio", text: draftBinding(\.name, rule: rule))
+                    formField("域名", placeholder: "studio.test", text: draftBinding(\.domain, rule: rule))
+                    if isDirty { draftHint(problem, domain: draft.domain, savedDomain: rule.domain) }
+                    if !draft.https {
                         HStack {
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text("访问地址").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
-                                Text(rule.accessURL?.absoluteString ?? rule.domain).font(.system(size: 14, weight: .semibold)).textSelection(.enabled)
-                            }
-                            Spacer(minLength: 4)
-                            iconButton(.copy, "复制访问地址", size: 19) { copyAddress(rule) }
-                        }.padding(14).menuCard()
-                        if rule.isEnabled && (session.setupSiteID == rule.id || !model.isSiteReady(rule)) {
-                            infoNote("站点已保存。完成本机接入后，即可通过开发域名访问。", icon: .info)
-                            Button("查看并完成本机配置") { session.setupSiteID = rule.id; session.selection = .gateway }
-                                .buttonStyle(MenuActionStyle(primary: false))
-                        }
-                        if !rule.isEnabled {
-                            infoNote("站点已暂停，浏览器会显示暂停说明。恢复后立即可用，不需要授权。", icon: .pause)
-                        }
-                    } else {
-                        Text("给正在运行的本地服务，一个好记的地址。")
-                            .font(.system(size: 12)).foregroundStyle(MenuColors.muted)
-                    }
-                    formField("本地服务地址", placeholder: "localhost:5173", text: draftBinding(\.upstream, rule: rule))
-                    Text("HTTP 本机服务，OVO 负责对外提供 HTTPS。")
-                        .font(.system(size: 10)).foregroundStyle(MenuColors.muted).padding(.top, -10)
-                    formField("站点名称", placeholder: "例如 Studio", text: draftBinding(\.name, rule: rule))
-                    formField("开发域名", placeholder: "studio.test", text: draftBinding(\.domain, rule: rule))
-                    if let hint = domainHint(rule: rule) {
-                        Text(hint).font(.system(size: 10)).foregroundStyle(MenuColors.muted).padding(.top, -10)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Toggle(isOn: Binding(
-                        get: { session.draft(for: rule).https },
-                        set: { var draft = session.draft(for: rule); draft.https = $0; session.updateDraft(draft, for: rule) }
-                    )) {
-                        HStack(spacing: 8) {
-                            GeneratedIcon(.lock, size: 20)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("使用 HTTPS").font(.system(size: 12, weight: .medium))
-                                Text("推荐 · 首次使用需信任本机证书").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
-                            }
-                        }
-                    }.toggleStyle(.switch).controlSize(.small).tint(Color(red: 0.65, green: 0.54, blue: 0.97))
-                    if rule == nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("地址预览").font(.system(size: 10)).foregroundStyle(MenuColors.muted)
-                            Text("\(editingDraft.https ? "https" : "http")://\(editingDraft.domain.isEmpty ? "your-site.test" : editingDraft.domain)")
-                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(MenuColors.cyan)
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(14).menuCard()
-                    }
-                    if let error = session.editorError {
-                        infoNote(error, icon: .warning)
-                    }
-                    if let rule {
-                        if !rule.managesHosts, !model.isCoveredTestDomain(rule.domain) {
-                            infoNote("此站点的 Hosts 映射已移除。可在 Hosts 记录中恢复，OVO 不会自动写回。", icon: .info)
-                            Button("管理 Hosts 记录") { session.selection = .hosts }
-                                .buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                        }
-                        HStack {
-                            Text("连接检查").font(.system(size: 12, weight: .semibold))
+                            Text("这个地址还在用 HTTP。").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
                             Spacer()
-                            Button {
-                                Task { await model.diagnoseSite(id: rule.id) }
-                            } label: {
-                                HStack(spacing: 5) { GeneratedIcon(.refresh, size: 15); Text("检查目标") }
-                            }
-                            .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(MenuColors.cyan)
-                            .disabled(isDirty || isChecking(rule) || !rule.isEnabled)
+                            Button("改用 HTTPS") { updateDraft(for: rule) { $0.https = true } }
+                                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(MenuColors.cyan)
                         }
-                        VStack(spacing: 13) {
-                            checkRow(.link, "域名与本机入口", model.isSiteAccessReady(rule) ? "已配置" : "待配置", ready: model.isSiteAccessReady(rule))
-                            checkRow(.lock, rule.scheme == .https ? "HTTPS 本机信任" : "HTTP 入口", rule.scheme == .http ? "无需证书" : model.isCertificateTrusted ? "已信任" : "待配置", ready: rule.scheme == .http || model.isCertificateTrusted)
-                            checkRow(.terminal, "目标服务", diagnosticText(rule), ready: isResponding(rule))
-                        }.padding(14).menuCard()
-                        Text("检查只请求目标服务，HTTP 状态不代表整个应用健康。")
-                            .font(.system(size: 10)).foregroundStyle(MenuColors.muted)
-                        HStack {
-                            if isDirty {
-                                Button("放弃更改") { session.clearDraft(for: rule.id) }
-                                    .buttonStyle(.plain).foregroundStyle(MenuColors.muted)
-                            }
-                            Spacer()
-                            Button("删除站点…") { deleteCandidate = rule }
-                                .buttonStyle(.plain).foregroundStyle(MenuColors.amber)
-                        }.font(.system(size: 11))
-                    } else {
-                        infoNote("仅在本机使用。提交前不会修改系统设置；收起面板会保留草稿。", icon: .info)
                     }
+                    if let error = session.editorError { infoNote(error, icon: .warning) }
+                    Button("删除这个地址") { delete(rule) }
+                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(MenuColors.amber).disabled(isBusy)
                 }.padding(.horizontal, 22).padding(.bottom, 20)
             }
             footer {
-                if let rule {
-                    Button {
-                        Task { _ = await model.setSiteEnabled(!rule.isEnabled, id: rule.id) }
-                    } label: {
+                if isDirty {
+                    Button("放弃更改") { session.clearDraft(for: rule.id) }.buttonStyle(MenuActionStyle(primary: false))
+                    Spacer(minLength: 4)
+                    Button(model.isSavingSite ? "正在保存…" : "保存") { saveDraft() }
+                        .buttonStyle(MenuActionStyle(primary: true)).disabled(isBusy || problem != nil)
+                } else {
+                    Button { togglePause(rule) } label: {
                         HStack(spacing: 6) {
                             GeneratedIcon(rule.isEnabled ? .pause : .play, size: 16)
-                            Text(rule.isEnabled ? "暂停站点" : "恢复站点")
+                            Text(rule.isEnabled ? "暂停" : "恢复")
                         }
-                    }.buttonStyle(MenuActionStyle(primary: false)).disabled(model.isSavingSite || model.isGatewayBusy || model.isLoadingSites)
+                    }.buttonStyle(MenuActionStyle(primary: false)).disabled(isBusy)
                     Spacer(minLength: 4)
-                    if isDirty {
-                        Button("保存更改") { saveDraft() }
-                            .buttonStyle(MenuActionStyle(primary: true)).disabled(model.isSavingSite || model.isGatewayBusy || model.isLoadingSites)
-                    } else {
-                        Button { openSite(rule) } label: {
-                            HStack(spacing: 6) { Text("打开站点"); GeneratedIcon(.open, size: 17) }
-                        }.buttonStyle(MenuActionStyle(primary: true)).disabled(!rule.isEnabled)
-                    }
-                } else {
-                    Button { saveDraft() } label: {
-                        HStack { Spacer(); Text(model.isSavingSite ? "正在保存…" : "创建并打开"); GeneratedIcon(.arrowRight, size: 18); Spacer() }
-                    }.buttonStyle(MenuActionStyle(primary: true)).disabled(model.isSavingSite || model.isGatewayBusy || model.isLoadingSites)
+                    Button("在浏览器打开") { openSite(rule) }
+                        .buttonStyle(MenuActionStyle(primary: true)).disabled(!rule.isEnabled)
                 }
             }
         }
     }
 
-    private var systemPanel: some View {
+    /// Says what to do about anything but a working address.
+    @ViewBuilder
+    private func siteAdvice(_ rule: GatewayRule) -> some View {
+        switch model.status(of: rule) {
+        case .waiting:
+            let source = rule.projectPath.map { "上次来自 \(folderText($0))。" } ?? "没有服务在使用 :\(rule.targetPort)。"
+            warningCard("服务没有在运行", source + "像平常一样启动它，地址会自己恢复，打开着的页面也会自动刷新。") {
+                let ports = model.candidatePorts(for: rule)
+                if !ports.isEmpty {
+                    Text("这个项目还开着别的端口，是它吗？").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+                    portButtons(ports, rule: rule)
+                }
+            }
+        case let .choosePort(ports):
+            warningCard("这个项目开着几个端口", "选一个给 \(rule.domain) 用，OVO 会记住。") {
+                portButtons(ports, rule: rule)
+            }
+        case .needsSetup:
+            if !rule.managesHosts, !model.isSiteAccessReady(rule), !model.isCoveredTestDomain(rule.domain) {
+                warningCard("Hosts 记录已移除", "恢复 \(rule.domain) 的记录后，这个地址才能打开。") {
+                    Button("管理 Hosts 记录") { session.selection = .hosts }.buttonStyle(MenuActionStyle(primary: false))
+                }
+            } else {
+                warningCard("还差一步设置", "这个地址已保存。设置完这台 Mac 就能打开。") {
+                    Button("去设置") { session.setupSiteID = rule.id; session.selection = .mac }
+                        .buttonStyle(MenuActionStyle(primary: false))
+                }
+            }
+        case .unavailable:
+            warningCard("暂时打不开", "问题出在这台 Mac 的入口，不是你的服务。") {
+                Button("查看原因") { session.selection = .mac }.buttonStyle(MenuActionStyle(primary: false))
+            }
+        case .paused:
+            infoNote(rule.isEnabled ? "全部地址都已暂停。" : "已暂停，浏览器会显示暂停说明。恢复后立即可用。", icon: .pause)
+        case .running, .checking:
+            EmptyView()
+        }
+    }
+
+    private func portButtons(_ ports: [UInt16], rule: GatewayRule) -> some View {
+        HStack(spacing: 8) {
+            ForEach(ports.prefix(4), id: \.self) { port in
+                Button(":\(String(port))") {
+                    Task {
+                        if await model.choosePort(port, id: rule.id) { session.say("\(rule.displayName) 连接到 :\(port)。") }
+                    }
+                }.buttonStyle(MenuActionStyle(primary: false)).disabled(isBusy)
+                    .accessibilityLabel("连接到端口 \(String(port))")
+            }
+        }
+    }
+
+    private func targetChoice(_ title: String, _ detail: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                Text(detail).font(.system(size: 11)).foregroundStyle(MenuColors.muted).lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(12).frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+            .background(selected ? Color.white.opacity(0.14) : MenuColors.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? MenuColors.cyan : MenuColors.line, lineWidth: selected ? 1.3 : 0.5))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var newSitePanel: some View {
+        let draft = editingDraft
+        let isStarted = draft != SiteDraft()
+        let problem = draftProblem(draft, excluding: nil)
+        return VStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    formField("端口", placeholder: "8080", text: draftBinding(\.upstream, rule: nil))
+                    formField("名称", placeholder: "例如 Blog", text: draftBinding(\.name, rule: nil))
+                    formField("域名", placeholder: "blog.test", text: draftBinding(\.domain, rule: nil))
+                    if isStarted {
+                        draftHint(problem, domain: draft.domain, savedDomain: nil)
+                    } else {
+                        Text("HTTPS 会自动开启。").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+                    }
+                    if let error = session.editorError { infoNote(error, icon: .warning) }
+                }.padding(.horizontal, 22).padding(.bottom, 20)
+            }
+            footer {
+                if isStarted {
+                    Button("清空") { session.clearDraft(for: nil) }.buttonStyle(MenuActionStyle(primary: false))
+                }
+                Spacer(minLength: 4)
+                Button(model.isSavingSite ? "正在添加…" : "添加") { saveDraft() }
+                    .buttonStyle(MenuActionStyle(primary: true)).disabled(isBusy || problem != nil)
+            }
+        }
+    }
+
+    // MARK: - This Mac
+
+    private var macPanel: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    GeneratedIcon(displayedSelection == .https ? .lock : displayedSelection == .access ? .link : .gateway, size: 52)
-                    Text(systemTitle).font(.system(size: 20, weight: .semibold))
-                    Text(systemDescription).font(.system(size: 12)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
-                    VStack(spacing: 16) {
-                        checkRow(.globe, ".test 域名", testDomainText, ready: model.testDomainsCovered)
-                        checkRow(.docs, "Hosts 记录", model.hostsNeedSync ? "待同步" : "已同步", ready: !model.hostsNeedSync)
-                        checkRow(.link, "本机入口 · 80 / 443", model.portServiceStatus.rawValue, ready: model.isPortServiceEnabled)
-                        checkRow(.lock, "OVO 本机根证书", model.certificateStatus, ready: model.isCertificateTrusted)
-                        checkRow(.gateway, "网关进程", model.gatewayStatusText, ready: model.isGatewayRunning)
-                    }.padding(16).menuCard()
-                    Button("管理 Hosts 记录") {
-                        model.refreshHosts()
-                        session.selection = .hosts
-                    }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                    if !model.isSystemReady {
-                        Text("这次需要完成").font(.system(size: 12, weight: .semibold))
-                        if !model.isPortServiceEnabled { setupStep(.link, "启用本机入口", "安装 OVO 端口服务，只监听 127.0.0.1。") }
-                        if model.canEnableTestDomains { setupStep(.globe, "让 .test 域名指向本机", "只需这一次。以后新增、改名或删除 .test 站点都不再需要密码。") }
-                        if model.hostsNeedSync { setupStep(.docs, "同步开发域名", "更新 /etc/hosts 中 OVO 管理的域名记录。") }
-                        if model.requiresHTTPSCertificate && !model.isCertificateTrusted { setupStep(.lock, "信任本机根证书", "按 macOS 提示导入并信任 OVO 根证书，这两步可能分别请求授权。") }
-                        infoNote("应用这些配置时，macOS 会请求管理员授权。取消后，站点与草稿会保留。", icon: .info)
-                    } else {
-                        if model.canEnableTestDomains {
-                            infoNote("再授权一次，以后新增、改名或删除 .test 站点都不需要密码。更新本机入口时，已打开的页面会重连一次。", icon: .globe)
-                            Button("启用 .test 免密码") { model.completeSystemSetup() }
-                                .buttonStyle(MenuActionStyle(primary: false))
-                        } else if model.testDomainState == .ownedByAnotherTool {
-                            infoNote("这台 Mac 的 .test 域名已由其他工具管理（/etc/resolver/test）。OVO 没有改动它，会继续使用 Hosts 记录。", icon: .info)
-                        } else if !model.testDomainsCovered {
-                            infoNote(".test 设置已写入，但没有生效，可能被 VPN 或其他 DNS 工具接管。OVO 会继续使用 Hosts 记录。", icon: .warning)
+                VStack(alignment: .leading, spacing: 16) {
+                    if let owner = model.entryConflict {
+                        warningCard("\(owner.processName ?? "另一个程序") 正在使用 \(owner.port) 端口", conflictAdvice(owner)) {
+                            if let command = stopCommand(owner) {
+                                Text(command).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                                    .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            Button("重新检查") { Task { await model.recheckEntry() } }.buttonStyle(MenuActionStyle(primary: false))
                         }
-                        infoNote("OVO 不修改系统代理或 VPN 设置。部分浏览器和开发运行时有独立的证书信任配置。", icon: .info)
+                    }
+                    VStack(alignment: .leading, spacing: 16) {
+                        macRow(model.testDomainsCovered, ".test 域名", testDomainText)
+                        macRow(model.isPortServiceEnabled, "80 和 443 入口", entryText, warns: model.portServiceStatus == .unavailable)
+                        macRow(model.isCertificateTrusted, "本机证书", certificateText)
+                    }.padding(16).menuCard()
+
+                    if model.rules.isEmpty, !model.isSystemReady {
+                        infoNote("先在主面板添加一个地址，再一起设置。", icon: .info)
+                    } else if model.portServiceStatus != .unavailable, !model.isSystemReady {
+                        setupSummary
+                    } else if model.isSystemReady {
+                        testDomainAdvice
                     }
                     if model.isSystemSetupWorking {
-                        HStack(spacing: 9) { ProgressView().controlSize(.small); Text("正在应用配置，请完成 macOS 授权…").font(.system(size: 11)) }
+                        HStack(spacing: 9) {
+                            ProgressView().controlSize(.small)
+                            Text("正在应用设置，请完成 macOS 授权…").font(.system(size: 11))
+                        }
                     }
-                    if displayedSelection == .https, model.isCertificateTrusted {
-                        Button("导出根证书公钥…") { model.exportCertificate() }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
+                    if model.corsOverrideEnabled {
+                        warningCard("旧选项“覆盖 CORS 响应头”还开着", "它会改动全部地址的跨域响应。新版不再提供这个选项，建议改在开发服务里配置跨域。关闭后不能再打开。") {
+                            Button("关闭它") { model.updateCORSOverride(false) }.buttonStyle(MenuActionStyle(primary: false))
+                        }
+                    }
+                    if model.isSystemReady, !model.rules.isEmpty || LoginItem.isAvailable {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if !model.rules.isEmpty {
+                                switchRow("转发全部地址", "关闭后，所有地址都暂时打不开", isOn: model.isGatewayRunning) { _ in model.toggleGateway() }
+                                    .disabled(isBusy)
+                            }
+                            if LoginItem.isAvailable {
+                                switchRow("登录时启动", "开机后地址直接可用", isOn: model.opensAtLogin) { model.setOpensAtLogin($0) }
+                            }
+                        }.padding(16).menuCard()
+                    }
+                    VStack(alignment: .leading, spacing: 13) {
+                        if showsHostsLink {
+                            linkButton("自定义域名的 Hosts 记录") { model.refreshHosts(); session.selection = .hosts }
+                        }
+                        if !model.ignoredProjects.isEmpty {
+                            linkButton("重新显示已忽略的 \(model.ignoredProjects.count) 个服务") { model.showIgnoredProjects() }
+                        }
+                        if model.isCertificateTrusted {
+                            linkButton("导出本机证书（公钥）…") { model.exportCertificate() }
+                        }
+                    }
+                    Text("OVO 只读取你自己启动的开发服务的名称、端口和所在文件夹，数据只留在这台 Mac。")
+                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 8) {
+                        shortcutLine("手动添加", "⌘ N")
+                        shortcutLine("搜索地址", "⌘ F")
+                        shortcutLine("保存更改", "⌘ S")
+                        shortcutLine("收起详情，再收起主面板", "Esc")
                     }
                 }.padding(.horizontal, 22).padding(.bottom, 22)
             }
             footer {
-                Button("刷新状态") { model.refreshSystemStatus() }.buttonStyle(MenuActionStyle(primary: false))
+                Button("退出 OVO") { NSApp.terminate(nil) }.buttonStyle(MenuActionStyle(primary: false))
+                    .help("关闭面板不会停止转发，退出 OVO 会停止")
                 Spacer(minLength: 4)
-                if model.rules.isEmpty {
-                    Button("添加站点") { session.selection = .newSite }.buttonStyle(MenuActionStyle(primary: true))
-                } else if model.isSystemReady, model.isGatewayRunning, let id = session.setupSiteID, let rule = model.rules.first(where: { $0.id == id }) {
-                    Button("打开站点") { session.setupSiteID = nil; session.selection = .site(id); openSite(rule) }.buttonStyle(MenuActionStyle(primary: true))
-                } else {
-                    Button(model.isGatewayRunning && model.isSystemReady ? "暂停转发" : model.isSystemReady ? "启动网关" : "配置并启动") {
-                        if model.isSystemReady { model.toggleGateway() } else { model.completeSystemSetup() }
+                if !model.rules.isEmpty, model.portServiceStatus != .unavailable, !model.isSystemReady {
+                    Button(model.isPortServiceEnabled || model.certificateStatus != "未生成" ? "继续设置" : "开始设置") {
+                        model.completeSystemSetup()
+                    }.buttonStyle(MenuActionStyle(primary: true)).disabled(isBusy)
+                } else if model.isSystemReady, model.isGatewayRunning, let rule = model.rules.first(where: { $0.id == session.setupSiteID }) {
+                    Button("打开 \(rule.domain)") {
+                        session.setupSiteID = nil
+                        session.selection = .site(rule.id)
+                        openSite(rule)
                     }.buttonStyle(MenuActionStyle(primary: true))
                 }
-            }.disabled(model.isGatewayBusy || model.isSavingSite)
+            }
         }
+        .onAppear { model.refreshSystemStatus() }
+    }
+
+    private var setupSummary: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("这次会做").font(.system(size: 12, weight: .semibold))
+            if !model.isPortServiceEnabled { setupLine("安装 80 和 443 入口，只接受本机访问") }
+            if model.canEnableTestDomains { setupLine("让 .test 域名指向本机，以后新增地址不再需要密码") }
+            if model.hostsNeedSync { setupLine("把现有地址的域名写入 Hosts") }
+            if model.requiresHTTPSCertificate, !model.isCertificateTrusted { setupLine("生成并信任本机证书") }
+            Text("macOS 会请你确认，证书可能单独确认一次。取消后，地址会保留。")
+                .font(.system(size: 11)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func setupLine(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text("·").foregroundStyle(MenuColors.cyan)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }.font(.system(size: 12))
+    }
+
+    @ViewBuilder
+    private var testDomainAdvice: some View {
+        if model.canEnableTestDomains {
+            VStack(alignment: .leading, spacing: 10) {
+                infoNote("再授权一次，以后新增、改名或删除 .test 地址都不需要密码。更新入口时，已打开的页面会重连一次。", icon: .globe)
+                Button("启用 .test 免密码") { model.completeSystemSetup() }
+                    .buttonStyle(MenuActionStyle(primary: false)).disabled(isBusy)
+            }
+        } else if model.testDomainState == .ownedByAnotherTool {
+            infoNote("这台 Mac 的 .test 域名已由其他工具管理（/etc/resolver/test）。OVO 没有改动它，会继续使用 Hosts 记录。", icon: .info)
+        } else if !model.testDomainsCovered {
+            infoNote(".test 设置已写入，但没有生效，可能被 VPN 或其他 DNS 工具接管。OVO 会继续使用 Hosts 记录。", icon: .warning)
+        }
+    }
+
+    private var testDomainText: String {
+        if model.testDomainsCovered { return "全部指向本机，新增地址不再需要密码" }
+        switch model.testDomainState {
+        case .ownedByAnotherTool: return "由其他工具管理，OVO 改用 Hosts 记录"
+        case .installed where model.isPortServiceCurrent: return "没有生效，OVO 改用 Hosts 记录"
+        default: return "设置后，.test 域名都指向本机"
+        }
+    }
+
+    private var entryText: String {
+        if let owner = model.entryConflict { return "\(owner.port) 被占用" }
+        switch model.portServiceStatus {
+        case .enabled: return "只接受本机访问"
+        case .notInstalled: return "设置后，地址后面不用再写端口"
+        case .unavailable: return "没有在运行，OVO 正在重试"
+        }
+    }
+
+    private var certificateText: String {
+        if model.isCertificateTrusted { return "已受信任，私钥保存在钥匙串" }
+        if !model.rules.isEmpty, !model.requiresHTTPSCertificate { return "现有地址都用 HTTP，暂时不需要" }
+        return model.certificateStatus == "未生成" ? "设置后，浏览器会信任 HTTPS" : "已生成，还没有受信任"
+    }
+
+    private func conflictAdvice(_ owner: PortStatus.Owner) -> String {
+        stopCommand(owner) == nil
+            ? "OVO 不会替你关闭别的程序。退出它之后，OVO 会自己恢复。"
+            : "OVO 不会替你关闭别的程序。如果它是用 Homebrew 安装的，可以在终端运行下面的命令，之后 OVO 会自己恢复。"
+    }
+
+    private func stopCommand(_ owner: PortStatus.Owner) -> String? {
+        switch owner.processName {
+        case "nginx": return "sudo brew services stop nginx"
+        case "httpd": return "sudo apachectl stop"
+        case "caddy": return "sudo brew services stop caddy"
+        default: return nil
+        }
+    }
+
+    private var showsHostsLink: Bool {
+        model.hostsReadFailed || model.managedHostsRecords.contains { $0.status != .covered }
+    }
+
+    private func macRow(_ ready: Bool, _ title: String, _ detail: String, warns: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            GeneratedIcon(ready ? .success : warns ? .warning : .info, size: 22)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func switchRow(_ title: String, _ detail: String, isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: set)) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.toggleStyle(.switch).controlSize(.small).tint(Color(red: 0.65, green: 0.54, blue: 0.97))
+    }
+
+    private func linkButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(MenuColors.cyan)
     }
 
     private var hostsPanel: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("管理 OVO 的本地域名映射")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("记录与站点一起保存。修改域名会更新站点；删除映射会保留站点，直到你主动恢复才会再次写入。")
+                    Text("不以 .test 结尾的域名要写入系统 Hosts，才会指向这台 Mac。删除记录会保留地址，直到你恢复它。")
                         .font(.system(size: 12)).foregroundStyle(MenuColors.muted)
                     if model.hostsReadFailed {
                         infoNote("无法读取系统 Hosts，以下为上次读取的记录。请刷新成功后再应用。", icon: .warning)
                     }
                     if model.managedHostsRecords.isEmpty {
-                        infoNote("还没有 OVO 的 Hosts 记录。添加站点后，这里会列出待写入的域名。", icon: .globe)
+                        infoNote("还没有 OVO 的 Hosts 记录。", icon: .globe)
                     }
                     ForEach(model.managedHostsRecords) { record in
                         hostsRecordCard(record)
@@ -632,7 +820,7 @@ struct MenuPanelView: View {
             Text("当前记录：\(record.status == .covered ? "由 .test 设置覆盖" : record.addresses.isEmpty ? "尚未写入" : record.addresses.joined(separator: "、"))")
                 .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
             if let rule {
-                Text("关联站点：\(rule.displayName)").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+                Text("用于：\(rule.displayName)").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
                 if record.status == .pendingAdd || record.status == .pendingUpdate {
                     Text("将映射到 127.0.0.1").font(.system(size: 11)).foregroundStyle(MenuColors.cyan)
                 }
@@ -644,91 +832,33 @@ struct MenuPanelView: View {
                         .foregroundStyle(MenuColors.cyan)
                     Spacer()
                     if !model.isCoveredTestDomain(record.domain) {
-                        Button(rule.managesHosts ? "删除映射" : "恢复映射") {
+                        Button(rule.managesHosts ? "删除记录" : "恢复记录") {
                             Task { _ = await model.setHostsManaged(!rule.managesHosts, id: rule.id) }
                         }.foregroundStyle(rule.managesHosts ? MenuColors.amber : MenuColors.cyan)
                     }
                 }.buttonStyle(.plain).font(.system(size: 12))
                     .disabled(model.isGatewayBusy || model.isSavingSite || model.isLoadingSites)
             } else {
-                Text("原站点已删除或改名。点击“应用到 Hosts”清理这条旧记录。")
+                Text("原来的地址已删除或改名。点击“应用到 Hosts”清理这条旧记录。")
                     .font(.system(size: 11)).foregroundStyle(MenuColors.amber)
             }
             if !record.unmanagedAddresses.isEmpty {
-                Text("管理区块外也有此域名：\(record.unmanagedAddresses.joined(separator: "、"))。这些手动记录会保留；删除 OVO 映射后仍可能生效。")
+                Text("管理区块外也有此域名：\(record.unmanagedAddresses.joined(separator: "、"))。这些手动记录会保留；删除 OVO 的记录后仍可能生效。")
                     .font(.system(size: 11)).foregroundStyle(MenuColors.amber)
             }
         }.padding(14).menuCard()
     }
 
-    private var systemTitle: String {
-        if displayedSelection == .https { return model.isCertificateTrusted ? "本机证书已受信任" : "让开发地址使用 HTTPS" }
-        if displayedSelection == .access { return model.isSystemReady ? "本机接入已配置" : "准备这台 Mac 的接入" }
-        return model.isSystemReady ? "本地网关\(model.gatewayStatusText)" : "完成这台 Mac 的配置"
-    }
-
-    private var testDomainText: String {
-        if model.testDomainsCovered { return "免密码可用" }
-        switch model.testDomainState {
-        case .ownedByAnotherTool: return "由其他工具管理"
-        case .installed where model.isPortServiceCurrent: return "未生效"
-        default: return "待启用"
-        }
-    }
-
-    private func domainHint(rule: GatewayRule?) -> String? {
-        let domain = GatewayRule.normalized(editingDraft.domain)
-        guard !domain.isEmpty, domain != rule?.domain else { return nil }
-        if model.isCoveredTestDomain(domain) { return "保存后立即可用，不需要密码。" }
-        if domain.hasSuffix(".test") { return "保存后需要授权一次本机配置。" }
-        return model.testDomainsCovered
-            ? "自定义域名要写入 Hosts，需要授权一次。使用 .test 域名则不需要。"
-            : "自定义域名要写入 Hosts，需要授权一次。"
-    }
-
-    private var systemDescription: String {
-        if displayedSelection == .https { return "开发证书在本机生成，根证书私钥保存在钥匙串中。HTTPS 信任仅在你确认后安装。" }
-        return "让开发域名直达你的本地服务，无需在地址后追加端口。这里展示实际配置状态。"
-    }
-
-    private var settingsPanel: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 12) { GeneratedIcon(.ovo, size: 46); VStack(alignment: .leading, spacing: 5) { Text("OVO").font(.system(size: 22, weight: .bold)); Text("本地开发 · MIT 开源").foregroundStyle(MenuColors.muted) } }
-                    Toggle("启动 OVO 后自动运行网关", isOn: Binding(get: { model.startGatewayAtLaunch }, set: { model.updateStartAtLaunch($0) }))
-                        .toggleStyle(.switch).controlSize(.small)
-                    Text("本机已配置时生效。需要授权时，由你手动继续。")
-                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                    Divider().overlay(MenuColors.line)
-                    Button("查看本机接入") { session.selection = .access }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                    Button("管理 Hosts 记录") { model.refreshHosts(); session.selection = .hosts }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                    Button("查看 HTTPS 证书") { session.selection = .https }.buttonStyle(.plain).foregroundStyle(MenuColors.cyan)
-                    Toggle("兼容旧配置：覆盖 CORS 响应头", isOn: Binding(get: { model.corsOverrideEnabled }, set: { model.updateCORSOverride($0) }))
-                        .toggleStyle(.switch).controlSize(.small)
-                    Text("此选项影响全部站点。默认关闭；建议在你的开发服务中配置跨域。")
-                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                    Divider().overlay(MenuColors.line)
-                    Text("键盘操作").fontWeight(.semibold)
-                    shortcutLine("添加站点", "⌘ N")
-                    shortcutLine("搜索站点", "⌘ F")
-                    shortcutLine("保存更改", "⌘ S")
-                    shortcutLine("收起详情，再收起主面板", "Esc")
-                    Text("关闭面板不会停止转发；退出 OVO 会停止网关。")
-                        .font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                }.padding(.horizontal, 22).padding(.bottom, 22)
-            }
-            footer {
-                Text("macOS first").font(.system(size: 11)).foregroundStyle(MenuColors.muted)
-                Spacer()
-                Button("退出 OVO") { NSApp.terminate(nil) }.buttonStyle(MenuActionStyle(primary: false))
-            }
-        }
-    }
-
     private func shortcutLine(_ title: String, _ key: String) -> some View {
-        HStack { Text(title); Spacer(); Text(key).foregroundStyle(MenuColors.muted) }.font(.system(size: 12))
+        HStack { Text(title); Spacer(); Text(key) }.font(.system(size: 11)).foregroundStyle(MenuColors.muted)
     }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func folderText(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 
     private func formField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -741,9 +871,46 @@ struct MenuPanelView: View {
         }
     }
 
+    private func draftProblem(_ draft: SiteDraft, excluding id: UUID?) -> String? {
+        do {
+            _ = try SiteConfigurationValidator.validate(
+                name: draft.name, domain: draft.domain,
+                // A following site has no port to type.
+                upstreamURL: draft.projectPath == nil ? draft.upstream : "localhost:3000",
+                existingRules: model.rules, excludingID: id
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func draftHint(_ problem: String?, domain: String, savedDomain: String?) -> some View {
+        Text(problem ?? domainHint(domain, savedDomain: savedDomain))
+            .font(.system(size: 11)).foregroundStyle(problem == nil ? MenuColors.muted : MenuColors.amber)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func domainHint(_ input: String, savedDomain: String?) -> String {
+        let domain = GatewayRule.normalized(input)
+        if domain == savedDomain || model.isCoveredTestDomain(domain) { return "保存后立即生效，不需要密码。" }
+        if domain.hasSuffix(".test") { return "保存后需要授权一次。" }
+        return model.testDomainsCovered
+            ? "自定义域名要写入 Hosts，需要一次密码。用 .test 域名则不需要。"
+            : "自定义域名要写入 Hosts，需要一次密码。"
+    }
+
+    private func updateDraft(for rule: GatewayRule, _ change: (inout SiteDraft) -> Void) {
+        var draft = session.draft(for: rule)
+        change(&draft)
+        session.updateDraft(draft, for: rule)
+    }
+
     private func draftBinding(_ keyPath: WritableKeyPath<SiteDraft, String>, rule: GatewayRule?) -> Binding<String> {
         Binding(get: { session.draft(for: rule)[keyPath: keyPath] }, set: { value in
             var draft = session.draft(for: rule)
+            // SwiftUI can write an unchanged value back when a field loses focus.
+            guard draft[keyPath: keyPath] != value else { return }
             if keyPath == \.name, rule == nil, draft.domain.isEmpty || draft.domain == suggestedDomain(draft.name) {
                 draft.domain = suggestedDomain(value)
             }
@@ -759,17 +926,82 @@ struct MenuPanelView: View {
         return slug.isEmpty ? "" : "\(String(slug.prefix(60))).test"
     }
 
+    private func add(_ service: DiscoveredService) {
+        guard service.projectPath != nil else {
+            var draft = session.draft(for: nil)
+            draft.upstream = String(service.port)
+            session.updateDraft(draft, for: nil)
+            session.selection = .newSite
+            return
+        }
+        Task {
+            guard await model.addSite(for: service),
+                  let rule = model.rules.first(where: { $0.id == model.lastSavedSiteID })
+            else {
+                session.say(model.errorMessage ?? "没有添加成功，请再试一次。")
+                model.errorMessage = nil
+                return
+            }
+            announce(rule)
+        }
+    }
+
+    /// Tells the user a new address works, or takes them to what is still missing.
+    private func announce(_ rule: GatewayRule) {
+        let address = rule.accessURL?.absoluteString ?? rule.domain
+        if model.entryConflict != nil || model.portServiceStatus == .unavailable {
+            session.say("已添加 \(address)，入口恢复后可用。")
+        } else if !model.isSiteReady(rule) {
+            session.setupSiteID = rule.id
+            session.selection = .mac
+            session.say("已添加 \(address)，设置完这台 Mac 就能打开。")
+        } else if !model.isGatewayRunning {
+            session.say("已添加 \(address)，恢复转发后可用。")
+        } else {
+            session.say("\(address) 可以用了。")
+        }
+    }
+
+    private func ignore(_ service: DiscoveredService, name: String) {
+        model.setIgnored(true, project: service.ignoreKey)
+        session.say("不再提示 \(name)。") { model.setIgnored(false, project: service.ignoreKey) }
+    }
+
+    private func delete(_ rule: GatewayRule) {
+        guard let index = model.rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        Task {
+            guard await model.deleteSite(id: rule.id) else { return }
+            session.clearDraft(for: rule.id)
+            if session.selection == .site(rule.id) { session.selection = nil }
+            session.say(model.hostsNeedSync ? "已删除 \(rule.displayName)。它的 Hosts 记录可以稍后清理。" : "已删除 \(rule.displayName)。") {
+                Task { await model.restoreSite(rule, at: index) }
+            }
+        }
+    }
+
+    private func togglePause(_ rule: GatewayRule) {
+        Task {
+            guard await model.setSiteEnabled(!rule.isEnabled, id: rule.id) else { return }
+            session.say(rule.isEnabled ? "\(rule.displayName) 已暂停，其他地址不受影响。" : "\(rule.displayName) 已恢复。")
+            await model.refreshServices()
+        }
+    }
+
     private func saveDraft() {
-        guard session.selection?.draftKey != nil, !model.isSavingSite, !model.isGatewayBusy, !model.isLoadingSites else { return }
+        guard session.selection?.draftKey != nil, !isBusy else { return }
         let rule = selectedRule
         let draft = session.draft(for: rule)
+        guard draftProblem(draft, excluding: rule?.id) == nil else { return }
         let originalSelection = session.selection
         Task {
-            let saved = await model.saveSite(existingID: rule?.id, displayName: draft.name, domain: draft.domain, upstreamURL: draft.upstream, scheme: draft.https ? .https : .http, iconName: draft.iconName)
+            let saved = await model.saveSite(
+                existingID: rule?.id, displayName: draft.name, domain: draft.domain, upstreamURL: draft.upstream,
+                scheme: draft.https ? .https : .http, iconName: draft.iconName, projectPath: draft.projectPath
+            )
             guard saved else {
-                let message = model.errorMessage ?? "站点未保存，请检查输入后重试。"
+                let message = model.errorMessage ?? "没有保存成功，请检查后再试。"
                 if session.selection == originalSelection { session.editorError = message }
-                else { session.notice = message }
+                else { session.say(message) }
                 model.errorMessage = nil
                 return
             }
@@ -780,111 +1012,77 @@ struct MenuPanelView: View {
                 // A save creates exactly one site, even if more typing arrived during I/O.
                 session.drafts[id.uuidString] = session.draft(for: nil)
                 session.clearDraft(for: nil)
-                if session.selection == originalSelection { session.selection = .site(id) }
             }
-            if session.selection == originalSelection, draftUnchanged {
-                session.selection = .site(id)
-                if rule == nil {
-                    if model.isSiteReady(savedRule) && model.isGatewayRunning { openSite(savedRule) }
-                    else { session.setupSiteID = id; session.selection = .gateway }
-                } else if session.hostsEditingSiteID == id {
-                    session.hostsEditingSiteID = nil
-                    session.selection = .hosts
-                }
+            let stayedHere = session.selection == originalSelection
+            if stayedHere { session.selection = .site(id) }
+            if rule == nil, stayedHere {
+                announce(savedRule)
+            } else if rule != nil, stayedHere, draftUnchanged, session.hostsEditingSiteID == id {
+                session.hostsEditingSiteID = nil
+                session.selection = .hosts
+                session.say("\(savedRule.displayName) 已保存。")
+            } else {
+                session.say(model.isSiteReady(savedRule) ? "\(savedRule.displayName) 已保存，立即生效。" : "\(savedRule.displayName) 已保存。")
             }
-            session.notice = "\(savedRule.displayName) 已保存。"
+            await model.refreshServices()
         }
     }
 
     private func openSite(_ rule: GatewayRule) {
-        guard rule.isEnabled else { session.notice = "站点已暂停，恢复后再打开。"; return }
-        if !rule.managesHosts && !model.isSiteAccessReady(rule) {
+        guard rule.isEnabled else { session.say("\(rule.displayName) 已暂停，恢复后再打开。"); return }
+        if !rule.managesHosts && !model.isSiteAccessReady(rule) && model.isPortServiceEnabled {
             session.selection = .hosts
-            session.notice = "此站点的 Hosts 映射已移除，请先恢复映射并应用。"
+            session.say("\(rule.domain) 的 Hosts 记录已移除，请先恢复并应用。")
             return
         }
         guard model.isSiteReady(rule) && model.isGatewayRunning else {
             session.setupSiteID = rule.id
-            session.selection = .gateway
+            session.selection = .mac
             return
         }
         guard let url = rule.accessURL else { return }
         if model.isPreviewMode {
-            session.notice = "预览：将打开 \(url.absoluteString)"
+            session.say("预览：将打开 \(url.absoluteString)")
             return
         }
-        if !NSWorkspace.shared.open(url) { session.notice = "无法打开默认浏览器，请复制访问地址。" }
+        if !NSWorkspace.shared.open(url) { session.say("没能打开默认浏览器，请复制地址。") }
     }
 
     private func copyAddress(_ rule: GatewayRule) {
+        let address = rule.accessURL?.absoluteString ?? rule.domain
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(rule.accessURL?.absoluteString ?? rule.domain, forType: .string)
-        session.notice = "已复制访问地址。"
+        NSPasteboard.general.setString(address, forType: .string)
+        session.say("已复制 \(address)")
     }
 
     private func siteIcon(_ rule: GatewayRule) -> OvoIcon { OvoIcon(rawValue: rule.iconName) ?? .globe }
 
     private func statusLabel(_ rule: GatewayRule) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(statusColor(rule)).frame(width: 5, height: 5)
-            Text(statusText(rule)).lineLimit(1)
-        }.foregroundStyle(statusColor(rule))
-    }
-
-    private func statusText(_ rule: GatewayRule) -> String {
-        if !rule.isEnabled { return "已暂停" }
-        if !model.isSiteReady(rule) { return "接入待配置" }
-        if !model.isGatewayRunning { return "网关已停止" }
-        switch model.diagnostic(for: rule.id) {
-        case .unchecked: return "待检查"
-        case .checking: return "检查中"
-        case let .responding(code, _, _): return "已响应 · HTTP \(code)"
-        case .unreachable: return "目标未连接"
-        case .paused: return "已暂停"
+        let status = model.status(of: rule)
+        let color: Color = switch status {
+        case .running: MenuColors.green
+        case .paused, .checking: MenuColors.muted
+        default: MenuColors.amber
         }
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 5, height: 5)
+            Text(status.text).lineLimit(1)
+        }.foregroundStyle(color)
     }
 
-    private func statusColor(_ rule: GatewayRule) -> Color {
-        if !rule.isEnabled || !model.isGatewayRunning { return MenuColors.muted }
-        if !model.isSiteReady(rule) { return MenuColors.amber }
-        switch model.diagnostic(for: rule.id) {
-        case .responding: return MenuColors.green
-        case .unreachable: return MenuColors.amber
-        default: return MenuColors.muted
-        }
-    }
-
-    private func diagnosticText(_ rule: GatewayRule) -> String {
-        switch model.diagnostic(for: rule.id) {
-        case .unchecked: return "尚未检查"
-        case .checking: return "检查中…"
-        case let .responding(code, latency, _): return "HTTP \(code) · \(latency) ms"
-        case let .unreachable(message, _): return message
-        case .paused: return "站点已暂停"
-        }
-    }
-
-    private func isChecking(_ rule: GatewayRule) -> Bool { if case .checking = model.diagnostic(for: rule.id) { return true }; return false }
-    private func isResponding(_ rule: GatewayRule) -> Bool { if case .responding = model.diagnostic(for: rule.id) { return true }; return false }
-
-    private func checkRow(_ icon: OvoIcon, _ title: String, _ value: String, ready: Bool) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            GeneratedIcon(icon, size: 20)
-            Text(title).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Text(value).font(.system(size: 10)).foregroundStyle(ready ? MenuColors.green : MenuColors.muted)
-                .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func setupStep(_ icon: OvoIcon, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            GeneratedIcon(icon, size: 23)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 12, weight: .medium))
-                Text(detail).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
+    private func warningCard<Content: View>(_ title: String, _ detail: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            GeneratedIcon(.warning, size: 23)
+            VStack(alignment: .leading, spacing: 9) {
+                Text(title).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(.system(size: 12)).foregroundStyle(MenuColors.muted).fixedSize(horizontal: false, vertical: true)
+                content()
             }
+            Spacer(minLength: 0)
         }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(MenuColors.amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(MenuColors.amber.opacity(0.45), lineWidth: 0.8))
     }
 
     private func infoNote(_ text: String, icon: OvoIcon) -> some View {
