@@ -181,7 +181,12 @@ struct PanelSnapshotTests {
         defer { window.orderOut(nil) }
         try await Task.sleep(nanoseconds: 600_000_000)
         view.layoutSubtreeIfNeeded()
-        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        // Twice the size, whatever display the machine has.
+        let image = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(width) * 2, pixelsHigh: 1_396, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        image.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: image)
         let data = try #require(image.representation(using: .png, properties: [:]))
         try data.write(to: folder.appendingPathComponent("\(name).png"))
