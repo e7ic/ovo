@@ -1,6 +1,6 @@
 # OVO 产品重构方案
 
-2026-12-22 · 方向已确认，第 1 步已实现 · 原型：[design/prototypes/ovo-next](../design/prototypes/ovo-next/index.html)
+2026-12-22 · 方向已确认，第 1、2 步已实现 · 原型：[design/prototypes/ovo-next](../design/prototypes/ovo-next/index.html)
 
 本文取代 [macos-first-product-design.md](macos-first-product-design.md) 中与之冲突的部分。这里写的是目标，已实现的部分以“实施顺序”中的标注为准。
 
@@ -54,7 +54,7 @@
 
 只对浏览器页面请求返回 HTML，API 请求返回简短的 503。页面上不放任何控制按钮，避免其他网页借它操作 OVO。
 
-原来的 `HTTPGateway.swift` 和 `PortServiceMain.swift` 只处理连接的 `.failed`，而连接被拒绝时 Network.framework 停在 `.waiting`，浏览器会一直等。第 1 步已处理。端口服务的修正要等重新安装该服务后才生效，会随第 2 步一起更新。
+原来的 `HTTPGateway.swift` 和 `PortServiceMain.swift` 只处理连接的 `.failed`，而连接被拒绝时 Network.framework 停在 `.waiting`，浏览器会一直等。第 1 步已处理。端口服务的修正随第 2 步的服务更新一起生效。
 
 ### 5. 五个系统概念合成“这台 Mac”
 
@@ -89,16 +89,18 @@
 | 步骤 | 内容 | 完成标准 |
 |---|---|---|
 | 1. 地址总有回应（已实现） | `.waiting` 处理、等待页、暂停页、对应测试；暂停不再影响网关启动 | 停掉服务后 1 秒内看到等待页；暂停站点后可以重启网关 |
-| 2. 只授权一次 | DNS 应答、证书不断线更新、旧站点迁移 | 连加 5 个 `.test` 地址 0 次密码，已有 WebSocket 不断 |
+| 2. 只授权一次（已实现） | DNS 应答、证书不断线更新、旧站点迁移 | 连加 5 个 `.test` 地址 0 次密码，已有 WebSocket 不断 |
 | 3. 认出项目 | 发现、跟随端口、新首页、“这台 Mac” | 服务启动后 3 秒内出现在面板 |
 | 4. 能放心发布 | 完全移除、签名公证、CI、清理旧代码 | 干净的 Mac 上安装、使用、卸载都走通 |
 
-第 1 步还包括：删除站点留下的 Hosts 记录不再阻止网关启动；请求系统授权时网关继续运行；用 HTTP 访问 HTTPS 站点时跳转。证书更新目前仍会短暂重启网关，不断线更新在第 2 步完成。
+第 1 步还包括：删除站点留下的 Hosts 记录不再阻止网关启动；请求系统授权时网关继续运行；用 HTTP 访问 HTTPS 站点时跳转。
+
+第 2 步的迁移方式：旧站点保留现有 Hosts 记录照常工作，用户在“本机接入”里授权一次后启用。首次配置同时写 `.test` 设置和当前站点的 Hosts，DNS 被接管时不需要第二次密码。自动构建在一次性的 macOS 机器上真实安装端口服务和 `.test` 设置，验证升级、冲突、连续换证书和移除。
 
 ## 需要在 Mac 上验证的风险
 
 1. 浏览器开启“安全 DNS”时能否解析 `.test`。不能的话，提供说明，或对受影响的站点改用 Hosts。
-2. 替换 HTTPS 监听器时旧连接是否保持。
+2. ~~替换 HTTPS 监听器时旧连接是否保持。~~ 已在 macOS 上自动验证。
 3. VPN 与 `/etc/resolver` 同时使用时的解析顺序。
 4. 证书信任在 Safari、Chrome、Firefox 和 Node 中的差异。
 
