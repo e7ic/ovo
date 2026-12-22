@@ -1,0 +1,191 @@
+{
+  "generator": "built-in image_gen",
+  "revision": "router-3",
+  "count": 23,
+  "assets": [
+    {
+      "file": "add.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 473420,
+      "sha256": "697fb082ed5ba2511e06fe81768064271766e724aed639520f4e826c2d859e5f"
+    },
+    {
+      "file": "api.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 541448,
+      "sha256": "535807f4e7d5f0899e0498a7774d5816ce1d2dff336d01aabfa1c835732257d5"
+    },
+    {
+      "file": "arrow-right.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 469604,
+      "sha256": "5485e4a82f3e1119c1cd1ab00a8a88ec1c02a039f9be87e4c54f3a4a89fb9309"
+    },
+    {
+      "file": "close.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 563909,
+      "sha256": "924ddac86ca9887e084ab0b49bedb0d5b45edacf8f38dc1303026265ba55d2f1"
+    },
+    {
+      "file": "copy.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 520985,
+      "sha256": "f639921efc1e9e3a806796670ec7c262b8df9b158fd245014a372c50a2551621"
+    },
+    {
+      "file": "docs.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 705816,
+      "sha256": "bd4e136889f298f6f6bd9d2c2306269838e43b03828100ed9b5ebfda6dab1814"
+    },
+    {
+      "file": "favorite.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 549420,
+      "sha256": "d5041a3df49b7d7d372e62ef497c5fb637be9dcb4a393d57dec9a3357df6bc42"
+    },
+    {
+      "file": "gateway.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 361688,
+      "sha256": "d0a7fff9638ae9efccad67378dfed3c46489ae3ccabb853283de015b99c4e4f4"
+    },
+    {
+      "file": "globe.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 766295,
+      "sha256": "14b8c48de972ff13cf5b727f417cb09291742f07d4124b52499df4cdfbb6ecc4"
+    },
+    {
+      "file": "info.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 746286,
+      "sha256": "6c7f27f1c0f6bf9f6b33e3e26b45176b9376c137180c0bf2cf2fe60ddafd9be6"
+    },
+    {
+      "file": "link.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 578047,
+      "sha256": "6e09ea5cd61a4db696eb62caecbeb451c01423a3f5ebfd958a0dd8487e233d73"
+    },
+    {
+      "file": "lock.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 626631,
+      "sha256": "528c3f8c94326e66aa8839b68b9181bd7ac6095416431af284f69d681488db58"
+    },
+    {
+      "file": "open.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 491470,
+      "sha256": "21c0da010b1ae8f0161d3a0fd2efb5221d35ad0307e2bbc2b9edd56a55fa4148"
+    },
+    {
+      "file": "ovo.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 371342,
+      "sha256": "69d83be1ad5719b76004e13447fc2fed3a7a5fcbe51507949c037e25a7d43061"
+    },
+    {
+      "file": "pause.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 448979,
+      "sha256": "a56674b54ea3341f9473f96cdbdcd46cd78cc57b59d380c19dae7e4c08572510"
+    },
+    {
+      "file": "play.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 464830,
+      "sha256": "9999485e6ca01b5f4994cec99ccbdcb59dae4abe1314922c9a8553c63780ee24"
+    },
+    {
+      "file": "refresh.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 454729,
+      "sha256": "bdc4ecd9fd5d02fae1e01f428517bc7372013ac67b72d49587d10ba73e6cf717"
+    },
+    {
+      "file": "search.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 408755,
+      "sha256": "2313fe5a84087793c3f2e857b1a5767af37a424d07f690cc18a9ac95feeb019c"
+    },
+    {
+      "file": "settings.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 621726,
+      "sha256": "d645fedae3843dc2610838c9e76ed47100d40734e0312ec26a7a0bebfb7d80a3"
+    },
+    {
+      "file": "studio.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 435876,
+      "sha256": "87da1368f12e49a851d411c00296960800e49cf5de70ece4af42c356e9d5cac6"
+    },
+    {
+      "file": "success.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 351836,
+      "sha256": "285b347da6c64fda5d1bed050a8e38821cc79952ad3f01002aed7d6c7532592a"
+    },
+    {
+      "file": "terminal.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 340375,
+      "sha256": "cf329635c2957a7e58573f07d3844d19554e36777536548727a5c84478f2e161"
+    },
+    {
+      "file": "warning.png",
+      "width": 1254,
+      "height": 1254,
+      "colorType": "RGBA",
+      "bytes": 585232,
+      "sha256": "c127cb86b592b8df5d8eeb08bae19c7fb3d9174d9ad9111f1e450c5fbf0e5b9e"
+    }
+  ]
+}

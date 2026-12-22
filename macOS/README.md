@@ -1,0 +1,98 @@
+# OVO for macOS
+
+OVO 是 MIT 开源的原生 macOS 菜单栏应用，把本地 HTTP 服务映射到好记的开发地址，例如 `https://studio.test`。当前实现使用 SwiftUI / AppKit，最低运行目标为 macOS 12.0。
+
+源码构建仍需 Swift 6.0 或更新工具链。已生成同时包含 Intel（x86_64）与 Apple Silicon（arm64）的 Universal 通用包，两种架构的最低运行目标均为 macOS 12.0。编译、打包与当前 Apple Silicon 系统上的回归已完成，Intel 真机、macOS 12 运行及系统授权仍待验证。兼容性修改与验证边界见 [macOS 12 兼容性记录](qa/macos-12-compatibility.md)。
+
+## 当前实现
+
+- 430 pt 紫色主面板、430 pt 左侧详情和 12 pt 间隔；小屏自动转为单栏，短屏内容可滚动。
+- 仅显示菜单状态栏图标，不显示 Dock 图标。面板与详情使用原位渐隐渐显；展开、收起和切换均不平移。
+- 站点新增、编辑、删除、启停、名称与地址搜索、收藏、复制地址和默认浏览器打开。
+- 关闭面板或切换站点时保留未提交草稿；Escape 先收起详情，再收起整个面板。支持 Command-N / F / S。
+- 使用已确认的 23 枚 ImageGen 多色 PNG，网关为实心路由器，文档为实心折角页。
+- 本机 HTTP 上游检查：有超时、保留 HTTP 状态码、拒绝跳转，过期响应不会覆盖新配置。该检查不等同完整 HTTPS 链路或应用健康检查。
+- 原有 HTTP/HTTPS 反向转发、WebSocket 转发、Hosts 管理块、根证书和 launchd 本机端口服务继续使用。
+- 站点配置写盘成功后才更新运行规则；收藏和普通 HTTP 路由变更不重启网关。启用的 HTTPS 域名集合变化时暂停网关，重新启动以更新证书身份。
+
+新建站点建议使用 `.test` 域名，也支持 `local.zjzw.cn` 等自定义域名；新增和编辑均检查域名格式与重复域名，不限制后缀。上游支持 `http://localhost:5173`、`localhost:5173`、`5173`、`127.0.0.1:5173` 和带端口的 IPv6 loopback 地址。入口端口 80/443/9080/9443 不可作为上游，避免循环转发。已有 JSON 规则向后兼容，名称、收藏与图标缺失时使用默认值。
+
+保存站点不会立即修改系统 Hosts。点击“配置并启动”并完成所需 macOS 授权后，OVO 将启用站点的域名写入 `/etc/hosts` 的 `# OVO BEGIN` / `# OVO END` 管理区块，例如 `127.0.0.1 local.zjzw.cn`，仅影响当前 Mac；区块外的记录保留。
+
+从“设置”或“本机接入”进入“管理 Hosts 记录”，可查看关联站点、实际 IP 和待写入／已写入／待删除状态。记录由持久化的站点配置和系统 OVO 管理区块共同恢复；即使原站点已删除或改名，尚未清理的旧映射仍会显示。
+
+- “修改域名”进入关联站点编辑，保存后返回 Hosts 记录；应用时移除旧映射、写入新映射。映射目标固定为 OVO 本机入口 `127.0.0.1`，项目端口仍在站点中配置。
+- “删除映射”保留站点，并将 `managesHosts: false` 持久化到规则；后续保存、重启或配置网关不会自动写回。可用“恢复映射”撤销，暂停站点需恢复站点后才写入。
+- “应用到 Hosts”统一请求系统授权，也可在删除最后一个站点后单独清理遗留记录。取消或失败会保留待应用更改，刷新实际状态后可重试。
+- 管理区块外的同名记录只提示，不修改。授权期间如检测到 Hosts 被其他程序改动，会停止覆盖并提示刷新重试。
+- 预览模式只模拟内存中的 Hosts 应用流程，不写系统配置。
+
+## 构建与运行
+
+```sh
+cd macOS
+swift build
+./Tools/package-app.sh
+open .build/app/OVO.app
+```
+
+受限构建环境可以指定临时缓存和构建目录：
+
+```sh
+CLANG_MODULE_CACHE_PATH=/private/tmp/ovo-swift-cache \
+  swift build --disable-sandbox --scratch-path /private/tmp/ovo-build -c release
+OVO_SCRATCH_DIR=/private/tmp/ovo-build OVO_BUILD_CONFIGURATION=release \
+  ./Tools/package-app.sh dist/OVO-next.app
+```
+
+默认应用包使用本机 ad-hoc 签名，不等于 Developer ID 签名或 notarization。正式签名可通过 `OVO_CODESIGN_IDENTITY` 设置。
+
+生成同时支持 Intel 和 Apple Silicon 的 Release 通用包：
+
+```sh
+swift build -c release --arch arm64 --arch x86_64 -debug-info-format none
+OVO_BUILD_CONFIGURATION=release OVO_BUILD_ARCH=universal \
+  ./Tools/package-app.sh dist/OVO-macOS12-universal.app
+ditto -c -k --sequesterRsrc --keepParent \
+  dist/OVO-macOS12-universal.app dist/OVO-macOS12-universal.zip
+```
+
+打包脚本通过 SwiftPM 查询产物目录，默认打包当前机器的架构。可将 `OVO_BUILD_ARCH` 设置为 `arm64`、`x86_64` 或 `universal`；主程序和端口服务都会检查所需架构，缺少任一种时停止打包。仅打 Intel 包时，构建使用 `--arch x86_64`，打包使用 `OVO_BUILD_ARCH=x86_64`。使用不同构建系统或已有产物时，可通过 `OVO_BUILD_DIR` 直接指定包含两个可执行文件及 `Ovo_Ovo.bundle` 的目录。
+
+## 首次配置
+
+1. 在菜单栏添加站点，输入本地服务、名称和域名。
+2. 创建站点后查看本机配置摘要。
+3. 点击“配置并启动”。HTTPS 站点先按需请求管理员授权，将根证书导入系统钥匙串，再由 OVO 请求原生证书信任授权。这两步可能分别弹窗；完成后再按需配置本机入口和 OVO 管理的 Hosts 记录。
+4. 确认配置页显示已受信任、网关已运行，再回到站点，通过“检查目标”检查上游，或打开开发地址。
+
+保存配置本身不自动提权。取消授权后站点保留，之后可继续配置。删除或暂停后若域名记录待同步，会在本机接入中提示。应用不修改系统代理或 VPN 设置，也不负责启动用户的开发服务器。
+
+如果曾在证书阶段看到 `The authorization was denied since no user interaction was possible` 或“写权限错误（-61）”，请使用更新后的应用重新点击“配置并启动”并完成系统授权。应用分别处理导入所需的写权限和信任所需的交互授权；重试会精确识别已经导入的同一张证书。取消信任时，已导入的公钥证书会保留供重试，站点与草稿保留。真实授权成功仍需在本机确认，见[证书信任授权修复记录](qa/certificate-trust-authorization.md)。
+
+端口服务只在 loopback 上把 `127.0.0.1:80` 转发到 `127.0.0.1:9080`，把 `127.0.0.1:443` 转发到 `127.0.0.1:9443`。根私钥保存在本机钥匙串中。
+
+## 隔离预览
+
+```sh
+.build/debug/Ovo --preview-window
+.build/debug/Ovo --preview-expanded
+OVO_PREVIEW=1 OVO_PREVIEW_PANEL_AUTO_OPEN=1 .build/debug/Ovo
+```
+
+前两项使用独立预览窗口；第三项显示真实菜单栏交互。所有预览都有“示例数据”标识，不读取或保存真实站点，不修改 Hosts、信任、helper 或偏好，不真的打开示例开发地址。关闭草稿只保存在当前进程内，退出应用会丢弃未提交草稿。
+
+QA 应用包可在 Info.plist 中添加 `OVOPreviewMode = true`（窗口）或 `OVOPreviewMenuBar = true`（菜单栏），并使用独立 Bundle ID；两者同时存在时菜单栏模式优先。所有模式均隐藏 Dock 图标。当前 `dist/OVO-Preview.app` 与 `dist/OVO-Menu-Preview.app` 都使用菜单栏预览，独立窗口可通过上面的命令或回归工具构建。正常交付包不含这些键。
+
+## 验证
+
+```sh
+swift test --filter 'SiteConfigurationTests|MenuPanelGeometryTests'
+swift test --filter 'RootCertificateTrustTests|CertificateTrustPolicyTests|SystemSetupTests'
+```
+
+第二条命令覆盖证书授权与配置顺序。系统写入和信任验证均使用注入替身，不修改钥匙串、信任库、Hosts 或 helper；测试通过不能代替真实 macOS 授权与浏览器 HTTPS 验收。
+
+原有完整测试中的 `certificateManagerBuildsHTTPSIdentity` 会创建测试钥匙串条目与证书，并在结束时清理。网络测试需要允许本机 loopback 监听。不要把 UI 预览或单元测试当作管理员安装、浏览器证书信任与端到端系统集成验收；本轮证据见 `qa/native-menu-implementation.md`。
+
+当前仍待后续完成/验证：HTTPS 域名热更新不打断其他连接、系统接入完整移除与回滚、配置导入导出、真实授权取消/端口冲突/唤醒恢复、多屏与 VoiceOver 深度验收、Developer ID 签名和 notarization。完整产品方向见 `../docs/macos-first-product-design.md`。

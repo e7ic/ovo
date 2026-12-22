@@ -1,0 +1,30 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="270" height="144" viewBox="0 0 270 144" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Latency Chart">
+<g clip-path="url(#clip0_0_4)">
+<rect width="270" height="144" rx="6" fill="#2B0457" fill-opacity="0.38"/>
+<line id="Grid/V" x1="30" y1="-0.5" x2="30.0001" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_2" x1="60" y1="-0.5" x2="60.0001" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_3" x1="90" y1="-0.5" x2="90.0001" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_4" x1="120" y1="-0.5" x2="120" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_5" x1="150" y1="-0.5" x2="150" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_6" x1="180" y1="-0.5" x2="180" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_7" x1="210" y1="-0.5" x2="210" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/V_8" x1="240" y1="-0.5" x2="240" y2="143.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/H" y1="23.5" x2="270" y2="23.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/H_2" y1="47.5" x2="270" y2="47.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/H_3" y1="71.5" x2="270" y2="71.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/H_4" y1="95.5" x2="270" y2="95.5" stroke="#692494" stroke-opacity="0.36"/>
+<line id="Grid/H_5" y1="119.5" x2="270" y2="119.5" stroke="#692494" stroke-opacity="0.36"/>
+<path id="Series/Latency" d="M0 111L12 106L24 93L36 116L48 88L60 109L72 105L84 113L96 99L108 101L120 90L132 104L144 56L156 101L168 84L180 104L192 87L204 97L216 108L228 103L240 72L252 108L270 99" stroke="#55D9FF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="Series/Errors" d="M0 124L12 116L24 119L36 123L48 114L60 121L72 119L84 123L96 116L108 119L120 118L132 121L144 109L156 120L168 115L180 121L192 118L204 122L216 121L228 113L240 118L252 122L270 116" stroke="#FF4A94" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<rect id="Legend/Latency" x="252" y="24" width="4" height="38" rx="2" fill="#55D9FF"/>
+<rect id="Legend/Requests" x="252" y="72" width="4" height="38" rx="2" fill="#A9FF3F"/>
+<rect id="Legend/Errors" x="252" y="116" width="4" height="22" rx="2" fill="#FF4A94"/>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_0_4">
+<rect width="270" height="144" rx="6" fill="white"/>
+</clipPath>
+</defs>
+</svg>
