@@ -765,7 +765,7 @@ struct MenuPanelView: View {
         }.accessibilityElement(children: .combine)
     }
 
-    private func switchRow(_ title: String, _ detail: String, isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+    private func switchRow(_ title: String, _ detail: String, isOn: Bool, set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
         Toggle(isOn: Binding(get: { isOn }, set: set)) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 13, weight: .medium))

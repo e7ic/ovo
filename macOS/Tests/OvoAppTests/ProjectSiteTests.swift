@@ -20,7 +20,8 @@ private func service(_ name: String, _ port: UInt16) -> DiscoveredService {
 
 @MainActor
 private func loadedModel(_ environment: [String: String] = [:], services: FakeServices? = nil) async throws -> AppModel {
-    let scan: (@Sendable () -> [DiscoveredService])? = services.map { fake in { fake.scan() } }
+    var scan: (@Sendable () -> [DiscoveredService])?
+    if let services { scan = { services.scan() } }
     let model = AppModel(environment: environment.merging(["OVO_PREVIEW": "1"]) { $1 }, scan: scan)
     for _ in 0..<200 where model.isLoadingSites { try await Task.sleep(nanoseconds: 5_000_000) }
     try #require(!model.isLoadingSites)
