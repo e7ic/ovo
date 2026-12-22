@@ -6,6 +6,11 @@ export component Proxies inherits VerticalLayout {
     padding-bottom: 24px;
     in-out property <string> http-port: "80";
     in-out property <string> https-port: "443";
+    in-out property <bool> cors-enabled: true;
+    in-out property <bool> https-enabled: true;
+    in-out property <bool> auto-generate-certificates: true;
+    in property <bool> proxy-running: false;
+    callback settings-changed(bool, bool, bool);
 
     // Proxy Server Config
     Card {
@@ -69,7 +74,11 @@ export component Proxies inherits VerticalLayout {
             }
 
             ToggleSwitch {
-                checked: true;
+                checked <=> root.cors-enabled;
+                accessible-label: "启用 CORS 头部";
+                toggled(checked) => {
+                    root.settings-changed(checked, root.https-enabled, root.auto-generate-certificates);
+                }
             }
         }
     }
@@ -94,14 +103,19 @@ export component Proxies inherits VerticalLayout {
                     }
 
                     Text {
-                        text: "为代理服务器启用 SSL/TLS 支持";
+                        text: "启用 CONNECT 隧道及 HTTPS 代理端口";
                         font-size: 13px;
                         color: #6b7280;
                     }
                 }
 
                 ToggleSwitch {
-                    checked: true;
+                    checked <=> root.https-enabled;
+                    enabled: !root.proxy-running;
+                    accessible-label: "启用 HTTPS 代理";
+                    toggled(checked) => {
+                        root.settings-changed(root.cors-enabled, checked, root.auto-generate-certificates);
+                    }
                 }
             }
 
@@ -123,14 +137,19 @@ export component Proxies inherits VerticalLayout {
                     }
 
                     Text {
-                        text: "为新域名自动创建自签名证书";
+                        text: "启动 HTTPS 代理前检查并生成根证书";
                         font-size: 13px;
                         color: #6b7280;
                     }
                 }
 
                 ToggleSwitch {
-                    checked: true;
+                    checked <=> root.auto-generate-certificates;
+                    enabled: !root.proxy-running;
+                    accessible-label: "自动生成自签名证书";
+                    toggled(checked) => {
+                        root.settings-changed(root.cors-enabled, root.https-enabled, checked);
+                    }
                 }
             }
         }

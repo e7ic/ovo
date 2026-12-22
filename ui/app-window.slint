@@ -49,7 +49,7 @@ export component AppWindow inherits Window {
     callback retry-as-admin();
 
     // 颜色定义
-    // Slint 1.15: OKLCH color functions
+    // 使用 Slint 的 OKLCH 颜色函数
     property <color> bg-color: dark-mode ? Colors.oklch(0.25, 0.03, 258) : Colors.oklch(0.97, 0.01, 255);
     property <color> titlebar-bg: dark-mode ? Colors.oklch(0.18, 0.02, 258) : Colors.oklch(1, 0, 0);
     property <color> text-color: dark-mode ? Colors.oklch(0.96, 0.01, 255) : Colors.oklch(0.22, 0.02, 258);
@@ -64,6 +64,10 @@ export component AppWindow inherits Window {
     in property <bool> proxy-running: false;
     in-out property <string> http-port: "80";
     in-out property <string> https-port: "443";
+    in-out property <bool> cors-enabled: true;
+    in-out property <bool> https-enabled: true;
+    in-out property <bool> auto-generate-certificates: true;
+    callback update-proxy-settings(bool, bool, bool);
 
     // 规则管理
     in property <[ProxyRule]> rules;
@@ -93,6 +97,7 @@ export component AppWindow inherits Window {
     // API 测试器
     in-out property <string> api-response-body;
     in-out property <string> api-response-headers;
+    in property <styled-text> api-response-markdown;
     in-out property <int> api-response-status;
     in-out property <bool> api-is-loading: false;
     in property <[ApiHistoryItem]> api-history;
@@ -181,12 +186,18 @@ export component AppWindow inherits Window {
                             proxy-running: root.proxy-running;
                             http-port <=> root.http-port;
                             https-port <=> root.https-port;
+                            cors-enabled <=> root.cors-enabled;
+                            https-enabled <=> root.https-enabled;
+                            auto-generate-certificates <=> root.auto-generate-certificates;
                             rules: root.rules;
                             certificates: root.certificates;
                             logs: root.logs;
                             hosts: root.hosts;
                             toggle-proxy(enable) => {
                                 root.toggle-proxy(enable);
+                            }
+                            settings-changed(cors-enabled, https-enabled, auto-generate-certificates) => {
+                                root.update-proxy-settings(cors-enabled, https-enabled, auto-generate-certificates);
                             }
                             add-rule(d, t, p) => {
                                 root.add-rule(d, t, p);
@@ -223,6 +234,7 @@ export component AppWindow inherits Window {
                         if root.active-tab == 1: ApiTester {
                             response-body: root.api-response-body;
                             response-headers: root.api-response-headers;
+                            response-markdown: root.api-response-markdown;
                             response-status: root.api-response-status;
                             is-loading: root.api-is-loading;
                             history: root.api-history;

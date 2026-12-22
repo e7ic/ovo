@@ -4,6 +4,10 @@ use tokio::sync::mpsc;
 
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full};
+use hyper::header::{
+    HeaderValue, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_REQUEST_METHOD, ORIGIN,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -30,9 +34,25 @@ pub struct LogEvent {
     pub status_code: i32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxyConfig {
+    pub cors_enabled: bool,
+    pub https_enabled: bool,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            cors_enabled: true,
+            https_enabled: true,
+        }
+    }
+}
+
 pub struct ProxyServer {
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     rules: Arc<RwLock<Vec<Rule>>>,
+    config: Arc<RwLock<ProxyConfig>>,
     log_sender: mpsc::Sender<LogEvent>,
 }
 
@@ -41,6 +61,7 @@ impl ProxyServer {
         Self {
             shutdown_tx: Arc::new(Mutex::new(None)),
             rules: Arc::new(RwLock::new(Vec::new())),
+            config: Arc::new(RwLock::new(ProxyConfig::default())),
             log_sender,
         }
     }
@@ -49,6 +70,12 @@ impl ProxyServer {
         if let Ok(mut rules) = self.rules.write() {
             *rules = new_rules;
             println!("Updated proxy rules: {} rules active", rules.len());
+        }
+    }
+
+    pub fn update_config(&self, new_config: ProxyConfig) {
+        if let Ok(mut config) = self.config.write() {
+            *config = new_config;
         }
     }
 
@@ -81,7 +108,7 @@ impl ProxyServer {
             println!("Proxy server listening on http://{}", addr);
 
             let _ = self.log_sender.send(LogEvent {
-                time: time::OffsetDateTime::now_utc().format(&time::format_description::parse("[hour]:[minute]:[second]")?).unwrap(),
+                time: current_log_time(),
                 method: "SYSTEM".to_string(),
                 protocol: "SYSTEM".to_string(),
                 url: format!("Proxy server started on port {}", port),
@@ -91,6 +118,7 @@ impl ProxyServer {
 
             let mut stop_signal = shutdown_rx.clone();
             let rules = self.rules.clone();
+            let config = self.config.clone();
             let log_sender = self.log_sender.clone();
 
             let task = tokio::spawn(async move {
@@ -115,12 +143,20 @@ impl ProxyServer {
                                 Ok((stream, _)) => {
                                     let io = TokioIo::new(stream);
                                     let rules = rules.clone();
+                                    let config = config.clone();
                                     let log_sender = log_sender.clone();
                                     tokio::task::spawn(async move {
                                         if let Err(err) = http1::Builder::new()
                                             .preserve_header_case(true)
                                             .title_case_headers(true)
-                                            .serve_connection(io, service_fn(move |req| proxy(req, rules.clone(), log_sender.clone())))
+                                            .serve_connection(io, service_fn(move |req| {
+                                                proxy(
+                                                    req,
+                                                    rules.clone(),
+                                                    config.clone(),
+                                                    log_sender.clone(),
+                                                )
+                                            }))
                                             .with_upgrades()
                                             .await
                                         {
@@ -142,7 +178,7 @@ impl ProxyServer {
         let _ = shutdown_main.changed().await;
         println!("Proxy server stopping...");
         let _ = self.log_sender.send(LogEvent {
-            time: time::OffsetDateTime::now_utc().format(&time::format_description::parse("[hour]:[minute]:[second]")?).unwrap(),
+            time: current_log_time(),
             method: "SYSTEM".to_string(),
             protocol: "SYSTEM".to_string(),
             url: "Proxy server stopped".to_string(),
@@ -169,11 +205,32 @@ impl ProxyServer {
 async fn proxy(
     req: Request<hyper::body::Incoming>,
     rules: Arc<RwLock<Vec<Rule>>>,
+    config: Arc<RwLock<ProxyConfig>>,
     log_sender: mpsc::Sender<LogEvent>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, hyper::Error> {
+    let config = config.read().map(|config| *config).unwrap_or_default();
     let method = req.method().to_string();
     let url = req.uri().to_string();
     let protocol = format!("{:?}", req.version());
+
+    if config.cors_enabled && is_cors_preflight(&req) {
+        let response = proxy_response(StatusCode::NO_CONTENT, "", true);
+        let _ = log_sender.send(LogEvent {
+            time: current_log_time(),
+            method,
+            protocol,
+            url,
+            status: StatusCode::NO_CONTENT.to_string(),
+            status_code: StatusCode::NO_CONTENT.as_u16() as i32,
+        }).await;
+        return Ok(response);
+    }
+
+    let request_protocol = if Method::CONNECT == req.method() {
+        "HTTPS"
+    } else {
+        "HTTP"
+    };
 
     // Extract host for rule matching
     let host_str = req.uri().host().map(|h| h.to_string()).or_else(|| {
@@ -184,26 +241,37 @@ async fn proxy(
 
     // Check for rules match
     let mut target_addr = None;
-    if let Some(host) = &host_str {
-        if let Ok(rules) = rules.read() {
-            for rule in rules.iter() {
-                if rule.enabled && rule.domain == *host {
-                    println!("Matched rule: {} -> {}", rule.domain, rule.target);
-                    let target = rule.target.clone();
-                    target_addr = Some(if !target.is_empty() && target.chars().all(|c| c.is_numeric()) {
-                        format!("127.0.0.1:{}", target)
-                    } else if !target.is_empty() && !target.contains(':') {
-                        format!("{}:80", target)
-                    } else {
-                        target
-                    });
-                    break;
-                }
+    if let Some(host) = &host_str
+        && let Ok(rules) = rules.read()
+    {
+        for rule in rules.iter() {
+            if rule_applies(rule, host, request_protocol) {
+                println!(
+                    "Matched {} rule {}: {} -> {}",
+                    rule.protocol, rule.id, rule.domain, rule.target
+                );
+                let target = rule.target.clone();
+                target_addr = Some(if !target.is_empty() && target.chars().all(|c| c.is_numeric()) {
+                    format!("127.0.0.1:{}", target)
+                } else if !target.is_empty() && !target.contains(':') {
+                    format!("{}:80", target)
+                } else {
+                    target
+                });
+                break;
             }
         }
     }
 
     if Method::CONNECT == req.method() {
+        if !config.https_enabled {
+            return Ok(proxy_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "HTTPS proxying is disabled",
+                config.cors_enabled,
+            ));
+        }
+
         // HTTPS Tunneling
         let addr = if let Some(target) = target_addr {
             Some(target)
@@ -224,7 +292,7 @@ async fn proxy(
                         };
                         // Log successful tunnel
                         let _ = log_sender_clone.send(LogEvent {
-                            time: time::OffsetDateTime::now_utc().format(&time::format_description::parse("[hour]:[minute]:[second]").unwrap()).unwrap(),
+                            time: current_log_time(),
                             method: method_clone,
                             protocol: "HTTPS".to_string(),
                             url: url_clone,
@@ -236,12 +304,16 @@ async fn proxy(
                 }
             });
 
-            Ok(Response::new(empty()))
+            let mut response = Response::new(empty());
+            apply_cors_headers(&mut response, config.cors_enabled);
+            Ok(response)
         } else {
             println!("CONNECT host is not socket addr: {:?}", req.uri());
-            let mut resp = Response::new(full("CONNECT must be to a socket address"));
-            *resp.status_mut() = StatusCode::BAD_REQUEST;
-            Ok(resp)
+            Ok(proxy_response(
+                StatusCode::BAD_REQUEST,
+                "CONNECT must be to a socket address",
+                config.cors_enabled,
+            ))
         }
     } else {
         // Standard HTTP Proxy
@@ -263,25 +335,27 @@ async fn proxy(
                             format!("{}:80", h)
                         }
                     })
-                    .unwrap_or_else(|| String::new())
+                    .unwrap_or_default()
             }
         };
 
         if addr.is_empty() {
-             return Ok(Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .body(full("Missing Host"))
-                    .unwrap());
+            return Ok(proxy_response(
+                StatusCode::BAD_REQUEST,
+                "Missing Host",
+                config.cors_enabled,
+            ));
         }
 
         let stream = match TcpStream::connect(&addr).await {
             Ok(stream) => stream,
             Err(e) => {
                 println!("connect error to {}: {}", addr, e);
-                return Ok(Response::builder()
-                    .status(StatusCode::BAD_GATEWAY)
-                    .body(full(format!("Error connecting to upstream: {}", e)))
-                    .unwrap());
+                return Ok(proxy_response(
+                    StatusCode::BAD_GATEWAY,
+                    format!("Error connecting to upstream: {}", e),
+                    config.cors_enabled,
+                ));
             }
         };
 
@@ -297,7 +371,7 @@ async fn proxy(
         
         // Log response
         let _ = log_sender.send(LogEvent {
-            time: time::OffsetDateTime::now_utc().format(&time::format_description::parse("[hour]:[minute]:[second]").unwrap()).unwrap(),
+            time: current_log_time(),
             method,
             protocol,
             url,
@@ -305,8 +379,55 @@ async fn proxy(
             status_code: resp.status().as_u16() as i32,
         }).await;
 
-        Ok(resp.map(|b| b.boxed()))
+        let mut response = resp.map(|body| body.boxed());
+        apply_cors_headers(&mut response, config.cors_enabled);
+        Ok(response)
     }
+}
+
+fn rule_applies(rule: &Rule, host: &str, protocol: &str) -> bool {
+    rule.enabled
+        && rule.domain == host
+        && rule.protocol.eq_ignore_ascii_case(protocol)
+}
+
+fn is_cors_preflight<B>(request: &Request<B>) -> bool {
+    request.method() == Method::OPTIONS
+        && request.headers().contains_key(ORIGIN)
+        && request.headers().contains_key(ACCESS_CONTROL_REQUEST_METHOD)
+}
+
+fn proxy_response<T: Into<Bytes>>(
+    status: StatusCode,
+    body: T,
+    cors_enabled: bool,
+) -> Response<BoxBody<Bytes, hyper::Error>> {
+    let mut response = Response::new(full(body));
+    *response.status_mut() = status;
+    apply_cors_headers(&mut response, cors_enabled);
+    response
+}
+
+fn apply_cors_headers<B>(response: &mut Response<B>, enabled: bool) {
+    if enabled {
+        response.headers_mut().insert(
+            ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        response.headers_mut().insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+        );
+        response.headers_mut().insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("*"),
+        );
+    }
+}
+
+fn current_log_time() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second())
 }
 
 fn host_addr(uri: &hyper::Uri) -> Option<String> {
@@ -343,4 +464,68 @@ async fn tunnel(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_config_defaults_match_the_ui() {
+        assert_eq!(
+            ProxyConfig::default(),
+            ProxyConfig {
+                cors_enabled: true,
+                https_enabled: true,
+            }
+        );
+    }
+
+    #[test]
+    fn cors_headers_are_added_only_when_enabled() {
+        let enabled = proxy_response(StatusCode::OK, "ok", true);
+        assert_eq!(
+            enabled.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN),
+            Some(&HeaderValue::from_static("*"))
+        );
+        assert!(enabled.headers().contains_key(ACCESS_CONTROL_ALLOW_METHODS));
+        assert!(enabled.headers().contains_key(ACCESS_CONTROL_ALLOW_HEADERS));
+
+        let disabled = proxy_response(StatusCode::OK, "ok", false);
+        assert!(!disabled.headers().contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+
+    #[test]
+    fn only_real_cors_preflight_requests_are_intercepted() {
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .header(ORIGIN, "https://example.com")
+            .header(ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .body(())
+            .unwrap();
+        assert!(is_cors_preflight(&preflight));
+
+        let ordinary_options = Request::builder()
+            .method(Method::OPTIONS)
+            .body(())
+            .unwrap();
+        assert!(!is_cors_preflight(&ordinary_options));
+    }
+
+    #[test]
+    fn rules_respect_enabled_state_and_protocol() {
+        let mut rule = Rule {
+            id: "rule-1".to_string(),
+            domain: "local.example.com".to_string(),
+            target: "3000".to_string(),
+            protocol: "HTTPS".to_string(),
+            enabled: true,
+        };
+
+        assert!(rule_applies(&rule, "local.example.com", "HTTPS"));
+        assert!(!rule_applies(&rule, "local.example.com", "HTTP"));
+
+        rule.enabled = false;
+        assert!(!rule_applies(&rule, "local.example.com", "HTTPS"));
+    }
 }

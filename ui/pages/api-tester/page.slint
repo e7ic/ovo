@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Button, Card, Tag, Input, Select, Textarea, TabButton } from "../../components/index.slint";
 import { SendIcon, Trash2Icon, ClockIcon } from "@lucide";
 
@@ -17,6 +17,7 @@ export component ApiTester inherits VerticalLayout {
     in-out property <string> request-body;
     in property <string> response-body;
     in property <string> response-headers;
+    in property <styled-text> response-markdown;
     in property <int> response-status;
     in property <bool> is-loading: false;
     in property <[ApiHistoryItem]> history;
@@ -117,6 +118,7 @@ export component ApiTester inherits VerticalLayout {
                         spacing: 4px;
                         TabButton { text: "响应体"; active: root.response-tab == 0; clicked => { root.response-tab = 0; } }
                         TabButton { text: "响应头"; active: root.response-tab == 1; clicked => { root.response-tab = 1; } }
+                        TabButton { text: "Markdown"; active: root.response-tab == 2; clicked => { root.response-tab = 2; } }
                     }
                     if root.response-tab == 0: Textarea {
                         text: root.response-body;
@@ -131,6 +133,38 @@ export component ApiTester inherits VerticalLayout {
                         monospace: true;
                         placeholder: "响应头将显示在这里...";
                         preferred-min-height: 120px;
+                    }
+                    if root.response-tab == 2: Rectangle {
+                        height: 120px;
+                        vertical-stretch: 0;
+                        background: #f9fafb;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: transparent;
+                        clip: true;
+
+                        ScrollView {
+                            VerticalLayout {
+                                padding: 12px;
+
+                                StyledText {
+                                    text: root.response-markdown;
+                                    default-color: #374151;
+                                    default-font-size: 13px;
+                                    link-color: #2563eb;
+                                    horizontal-stretch: 1;
+                                    link-clicked(link) => {
+                                        Platform.open-url(link);
+                                    }
+                                }
+
+                                if root.response-body == "": Text {
+                                    text: "Markdown 预览将显示在这里...";
+                                    color: #9ca3af;
+                                    font-size: 13px;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -151,14 +185,21 @@ export component ApiTester inherits VerticalLayout {
                         clicked => { root.clear-history(); }
                     }
                 }
-                ScrollView {
+                if root.history.length > 0: ListView {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 4px;
-                        for item[index] in root.history: Rectangle {
+                    for item[index] in root.history: Rectangle {
+                        height: index + 1 == root.history.length ? 64px : 68px;
+
+                        Rectangle {
                             height: 64px;
+                            width: 100%;
                             border-radius: 6px;
                             background: touch.has-hover ? #f3f4f6 : transparent;
+                            accessible-role: list-item;
+                            accessible-label: item.method + " " + item.url;
+                            accessible-action-default => {
+                                touch.clicked();
+                            }
                             touch := TouchArea { clicked => { root.select-history(index); } }
                             HorizontalLayout {
                                 padding: 8px;
@@ -188,12 +229,16 @@ export component ApiTester inherits VerticalLayout {
                                 }
                             }
                         }
-                        if root.history.length == 0: VerticalLayout {
-                            alignment: center;
-                            padding-top: 32px;
-                            ClockIcon { width: 32px; height: 32px; colorize: #d1d5db; horizontal-alignment: center; }
-                            Text { text: "暂无历史记录"; font-size: 13px; color: #9ca3af; horizontal-alignment: center; }
-                        }
+                    }
+                }
+
+                if root.history.length == 0: ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        padding-top: 32px;
+                        ClockIcon { width: 32px; height: 32px; colorize: #d1d5db; horizontal-alignment: center; }
+                        Text { text: "暂无历史记录"; font-size: 13px; color: #9ca3af; horizontal-alignment: center; }
                     }
                 }
             }

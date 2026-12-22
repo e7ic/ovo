@@ -1,4 +1,4 @@
-import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
 import { Button } from "../../../components/index.slint";
 
 export struct HostEntry {
@@ -51,59 +51,60 @@ export component HostsViewer inherits VerticalLayout {
         border-color: #e5e7eb;
         clip: true;
 
-        ScrollView {
+        ListView {
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            height: parent.height - 32px;
             visible: root.hosts.length > 0;
 
-            VerticalLayout {
-                padding: 16px;
-                spacing: 0;
+            for host in root.hosts: Rectangle {
+                height: 48px;
+                background: transparent;
+                accessible-role: list-item;
+                accessible-label: host.address + " " + host.hostnames;
 
-                for host in root.hosts: Rectangle {
-                    height: 48px;
-                    background: transparent;
-
-                    HorizontalLayout {
-                        x: 0;
-                        y: 0;
-                        width: 100%;
-                        height: 100%;
-                        spacing: 12px;
-                        alignment: start;
-
-                        Rectangle {
-                            width: 160px;
-                            height: 24px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 4px;
-                            background: #e5e7eb;
-
-                            Text {
-                                text: host.address;
-                                color: #374151;
-                                font-size: 12px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Text {
-                            text: host.hostnames;
-                            color: #374151;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            y: (parent.height - self.height) / 2;
-                        }
-                    }
+                HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    spacing: 12px;
+                    alignment: start;
 
                     Rectangle {
-                        height: 1px;
-                        width: 100%;
-                        background: #f3f4f6;
-                        y: parent.height - 1px;
+                        width: 160px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: #e5e7eb;
+
+                        Text {
+                            text: host.address;
+                            color: #374151;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
+
+                    Text {
+                        text: host.hostnames;
+                        color: #374151;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    width: 100%;
+                    background: #f3f4f6;
+                    y: parent.height - 1px;
                 }
             }
         }

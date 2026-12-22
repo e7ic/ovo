@@ -128,7 +128,7 @@ export component ProxyRules inherits VerticalLayout {
     callback remove-rule(string); // id
     callback validate-target-port(string) -> bool;
 
-    // Local properties for inputs (Slint 1.15: struct field two-way bindings)
+    // Local properties for inputs (struct fields do not support two-way bindings)
     in-out property <ProxyRule> draft-rule: {
         id: "",
         domain: "",

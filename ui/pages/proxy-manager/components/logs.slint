@@ -1,4 +1,4 @@
-import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
 import { Tag, Button } from "../../../components/index.slint";
 
 component LogItem inherits Rectangle {
@@ -122,21 +122,17 @@ export component RequestLogs inherits VerticalLayout {
         border-width: 1px;
         border-color: #e5e7eb;
         clip: true;
-        ScrollView {
+        ListView {
+            y: 16px;
+            height: parent.height - 32px;
             visible: root.logs.length > 0;
-            viewport-height: (root.logs.length * 48px) + 32px;
-            VerticalLayout {
-                padding-top: 16px;
-                padding-bottom: 16px;
-                alignment: start;
-                for log in root.logs: LogItem {
-                    time: log.time;
-                    method: log.method;
-                    protocol: log.protocol;
-                    url: log.url;
-                    status: log.status;
-                    status-color: log.status-code >= 400 ? #ef4444 : (log.status-code >= 300 ? #eab308 : #10b981);
-                }
+            for log in root.logs: LogItem {
+                time: log.time;
+                method: log.method;
+                protocol: log.protocol;
+                url: log.url;
+                status: log.status;
+                status-color: log.status-code >= 400 ? #ef4444 : (log.status-code >= 300 ? #eab308 : #10b981);
             }
         }
 

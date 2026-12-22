@@ -1,10 +1,42 @@
 export component Textarea inherits Rectangle {
-    in-out property <string> text;
+    in-out property <string> text <=> input.text;
     in property <string> placeholder;
     in property <bool> readonly: false;
     in property <bool> monospace: false;
     in property <length> font-size: 13px;
     in property <length> preferred-min-height: 120px;
+
+    public function set-selection-offsets(start: int, end: int) {
+        input.set-selection-offsets(start, end);
+    }
+
+    public function select-all() {
+        input.select-all();
+    }
+
+    public function clear-selection() {
+        input.clear-selection();
+    }
+
+    public function cut() {
+        input.cut();
+    }
+
+    public function copy() {
+        input.copy();
+    }
+
+    public function paste() {
+        input.paste();
+    }
+
+    public function undo() {
+        input.undo();
+    }
+
+    public function redo() {
+        input.redo();
+    }
 
     height: root.preferred-min-height;
     background: root.readonly ? #f9fafb : #f3f4f6;
@@ -12,24 +44,62 @@ export component Textarea inherits Rectangle {
     border-width: 1px;
     border-color: input.has-focus ? #2563eb : transparent;
     clip: true;
+    forward-focus: input;
 
-    flickable := Flickable {
-        x: 0; y: 0;
-        width: parent.width;
-        height: parent.height;
-        viewport-height: input.preferred-height + 24px;
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Cut");
+                enabled: !root.readonly;
+                activated => {
+                    input.cut();
+                }
+            }
 
-        input := TextInput {
-            x: 12px;
-            y: 12px;
-            width: parent.width - 24px;
-            color: #374151;
-            font-size: root.font-size;
-            font-family: root.monospace ? "Consolas, monospace" : "";
-            single-line: false;
-            wrap: word-wrap;
-            read-only: root.readonly;
-            text <=> root.text;
+            MenuItem {
+                title: @tr("Copy");
+                enabled: root.text != "";
+                activated => {
+                    input.copy();
+                }
+            }
+
+            MenuItem {
+                title: @tr("Paste");
+                enabled: !root.readonly;
+                activated => {
+                    input.paste();
+                }
+            }
+
+            MenuItem {
+                title: @tr("Select All");
+                enabled: root.text != "";
+                activated => {
+                    input.select-all();
+                }
+            }
+        }
+
+        flickable := Flickable {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            viewport-height: input.preferred-height + 24px;
+
+            input := TextInput {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                color: #374151;
+                font-size: root.font-size;
+                font-family: root.monospace ? "Consolas, monospace" : "";
+                single-line: false;
+                wrap: word-wrap;
+                read-only: root.readonly;
+                page-height: flickable.height - 24px;
+            }
         }
     }
 

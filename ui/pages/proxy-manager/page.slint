@@ -14,6 +14,10 @@ export component ProxyManager inherits VerticalLayout {
     in property <bool> proxy-running: false;
     in-out property <string> http-port: "80";
     in-out property <string> https-port: "443";
+    in-out property <bool> cors-enabled: true;
+    in-out property <bool> https-enabled: true;
+    in-out property <bool> auto-generate-certificates: true;
+    callback settings-changed(bool, bool, bool);
 
     // Rules
     in property <[ProxyRule]> rules;
@@ -158,8 +162,8 @@ export component ProxyManager inherits VerticalLayout {
         }
     }
 
-    // Content Section (Scrollable)
-    ScrollView {
+    // Document-style sections share the existing scroll container.
+    if root.active-tab <= 2: ScrollView {
         vertical-stretch: 1;
         preferred-height: 0;
         VerticalLayout {
@@ -167,6 +171,13 @@ export component ProxyManager inherits VerticalLayout {
             if root.active-tab == 0: Proxies {
                 http-port <=> root.http-port;
                 https-port <=> root.https-port;
+                cors-enabled <=> root.cors-enabled;
+                https-enabled <=> root.https-enabled;
+                auto-generate-certificates <=> root.auto-generate-certificates;
+                proxy-running: root.proxy-running;
+                settings-changed(cors-enabled, https-enabled, auto-generate-certificates) => {
+                    root.settings-changed(cors-enabled, https-enabled, auto-generate-certificates);
+                }
             }
 
             // Tab 1: Rules
@@ -203,21 +214,23 @@ export component ProxyManager inherits VerticalLayout {
                 }
             }
 
-            // Tab 3: Logs
-            if root.active-tab == 3: RequestLogs {
-                logs: root.logs;
-                clear-logs => {
-                    root.clear-logs();
-                }
-            }
+        }
+    }
 
-            // Tab 4: Hosts
-            if root.active-tab == 4: HostsViewer {
-                hosts: root.hosts;
-                refresh-hosts => {
-                    root.refresh-hosts();
-                }
-            }
+    // Data-heavy sections own their ListView so only visible rows are instantiated.
+    if root.active-tab == 3: RequestLogs {
+        vertical-stretch: 1;
+        logs: root.logs;
+        clear-logs => {
+            root.clear-logs();
+        }
+    }
+
+    if root.active-tab == 4: HostsViewer {
+        vertical-stretch: 1;
+        hosts: root.hosts;
+        refresh-hosts => {
+            root.refresh-hosts();
         }
     }
 }

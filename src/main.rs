@@ -10,11 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::rc::Rc;
 use i_slint_backend_winit::WinitWindowAccessor;
 use i_slint_backend_winit::winit::window::ResizeDirection;
-use slint::{Model, VecModel, SharedString};
+use slint::{Model, VecModel, SharedString, StyledText};
 use serde::{Deserialize, Serialize};
-use proxy::server::ProxyServer;
-use proxy::server::Rule;
-use proxy::ca::CertificateAuthority;
+use proxy::server::{ProxyConfig, ProxyServer, Rule};
+use proxy::ca::{CaInfo, CertificateAuthority};
+
+const MAX_PROXY_LOG_ENTRIES: usize = 1000;
+const MAX_API_HISTORY_ENTRIES: usize = 200;
+const MAX_LOG_BATCH_SIZE: usize = 64;
 
 mod ui {
     slint::include_modules!();
@@ -33,6 +36,33 @@ struct PersistedRule {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct RuleStore {
     rules: Vec<PersistedRule>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct ProxySettings {
+    cors_enabled: bool,
+    https_enabled: bool,
+    auto_generate_certificates: bool,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            cors_enabled: true,
+            https_enabled: true,
+            auto_generate_certificates: true,
+        }
+    }
+}
+
+impl ProxySettings {
+    fn proxy_config(self) -> ProxyConfig {
+        ProxyConfig {
+            cors_enabled: self.cors_enabled,
+            https_enabled: self.https_enabled,
+        }
+    }
 }
 
 /// 设置 Windows DPI 感知以改善字体渲染
@@ -72,6 +102,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let proxy_server = Arc::new(ProxyServer::new(log_sender));
     let proxy_running = Arc::new(Mutex::new(false));
 
+    let proxy_settings = load_proxy_settings();
+    ui.set_cors_enabled(proxy_settings.cors_enabled);
+    ui.set_https_enabled(proxy_settings.https_enabled);
+    ui.set_auto_generate_certificates(proxy_settings.auto_generate_certificates);
+    proxy_server.update_config(proxy_settings.proxy_config());
+
+    ui.on_update_proxy_settings({
+        let proxy_server = proxy_server.clone();
+        move |cors_enabled, https_enabled, auto_generate_certificates| {
+            let settings = ProxySettings {
+                cors_enabled,
+                https_enabled,
+                auto_generate_certificates,
+            };
+            proxy_server.update_config(settings.proxy_config());
+            persist_proxy_settings(settings);
+        }
+    });
+
     // Logs Model
     let logs_model = Rc::new(VecModel::default());
     ui.set_logs(logs_model.clone().into());
@@ -80,22 +129,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let ui_handle = ui.as_weak();
     tokio::spawn(async move {
         while let Some(event) = log_receiver.recv().await {
+            let mut events = Vec::with_capacity(MAX_LOG_BATCH_SIZE);
+            events.push(event);
+            while events.len() < MAX_LOG_BATCH_SIZE {
+                match log_receiver.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(_) => break,
+                }
+            }
+
             let ui_handle = ui_handle.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_handle.upgrade() {
                     let logs_model = ui.get_logs();
                     if let Some(vec_model) = logs_model.as_any().downcast_ref::<VecModel<LogEntry>>() {
-                        vec_model.insert(0, LogEntry {
-                            time: SharedString::from(&event.time),
-                            method: SharedString::from(&event.method),
-                            protocol: SharedString::from(&event.protocol),
-                            url: SharedString::from(&event.url),
-                            status: SharedString::from(&event.status),
-                            status_code: event.status_code,
-                        });
-                        // Keep only last 1000 logs
-                        if vec_model.row_count() > 1000 {
-                            vec_model.remove(1000);
+                        for event in events {
+                            vec_model.insert(0, LogEntry {
+                                time: SharedString::from(&event.time),
+                                method: SharedString::from(&event.method),
+                                protocol: SharedString::from(&event.protocol),
+                                url: SharedString::from(&event.url),
+                                status: SharedString::from(&event.status),
+                                status_code: event.status_code,
+                            });
+                        }
+                        while vec_model.row_count() > MAX_PROXY_LOG_ENTRIES {
+                            vec_model.remove(MAX_PROXY_LOG_ENTRIES);
                         }
                     }
                 }
@@ -114,10 +173,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     {
         ui.set_is_macos(true);
-
-        // 在 macOS 上配置原生标题栏样式
-        // 注意：这需要在窗口创建后立即调用
-        // configure_macos_titlebar(&ui);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -322,17 +377,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     ui.on_generate_ca(move || {
         match ca_clone.generate_ca_cert() {
             Ok(info) => {
-                while certs_model_clone.row_count() > 0 {
-                    certs_model_clone.remove(0);
-                }
-                
-                certs_model_clone.push(CertInfo {
-                    id: SharedString::from(&info.id),
-                    domain: SharedString::from(&info.domain),
-                    r#type: SharedString::from(&info.type_),
-                    issuer: SharedString::from(&info.issuer),
-                    validity: SharedString::from(&info.validity),
-                });
+                replace_ca_info(&certs_model_clone, info);
                 println!("CA Certificate generated successfully");
             }
             Err(e) => eprintln!("Failed to generate CA: {}", e),
@@ -432,6 +477,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 ui.set_api_is_loading(true);
                 ui.set_api_response_body(SharedString::default());
                 ui.set_api_response_headers(SharedString::default());
+                ui.set_api_response_markdown(StyledText::default());
                 ui.set_api_response_status(0);
             }
 
@@ -453,6 +499,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                 ui.set_api_response_status(status as i32);
                                 ui.set_api_response_body(SharedString::from(&resp_body));
                                 ui.set_api_response_headers(SharedString::from(&resp_headers));
+                                ui.set_api_response_markdown(response_markdown(&resp_body));
 
                                 let now = time::OffsetDateTime::now_utc();
                                 let timestamp = format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second());
@@ -466,11 +513,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                                         timestamp: SharedString::from(&timestamp),
                                         status_code: status as i32,
                                     });
+                                    if vec_model.row_count() > MAX_API_HISTORY_ENTRIES {
+                                        vec_model.remove(MAX_API_HISTORY_ENTRIES);
+                                    }
                                 }
                             }
                             Err(e) => {
+                                let message = format!("请求失败: {}", e);
                                 ui.set_api_response_status(0);
-                                ui.set_api_response_body(SharedString::from(format!("请求失败: {}", e)));
+                                ui.set_api_response_body(SharedString::from(&message));
+                                ui.set_api_response_markdown(response_markdown(&message));
                             }
                         }
                     }
@@ -492,17 +544,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let ui_handle = ui.as_weak();
         let api_history = api_history_model.clone();
         move |index: i32| {
-            if let Some(item) = api_history.row_data(index as usize) {
-                if let Some(ui) = ui_handle.upgrade() {
-                    ui.set_api_response_body(SharedString::default());
-                    ui.set_api_response_headers(SharedString::default());
-                    ui.set_api_response_status(0);
-                    // Note: request-method and request-url are in-out properties on ApiTester,
-                    // but we can't set them directly from here since they're internal to the component.
-                    // The user will need to re-enter the URL or we'd need to expose them on AppWindow.
-                    // For now, just log the selection.
-                    println!("Selected history item: {} {}", item.method, item.url);
-                }
+            if let Some(item) = api_history.row_data(index as usize)
+                && let Some(ui) = ui_handle.upgrade()
+            {
+                ui.set_api_response_body(SharedString::default());
+                ui.set_api_response_headers(SharedString::default());
+                ui.set_api_response_markdown(StyledText::default());
+                ui.set_api_response_status(0);
+                // Note: request-method and request-url are in-out properties on ApiTester,
+                // but we can't set them directly from here since they're internal to the component.
+                // The user will need to re-enter the URL or we'd need to expose them on AppWindow.
+                // For now, just log the selection.
+                println!("Selected history item: {} {}", item.method, item.url);
             }
         }
     });
@@ -552,6 +605,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let proxy_server = proxy_server.clone();
         let proxy_running = proxy_running.clone();
         let ui_handle = ui.as_weak();
+        let ca = ca.clone();
+        let certs_model = certs_model.clone();
         
         move |enable: bool| {
             let mut running = proxy_running.lock().unwrap();
@@ -564,12 +619,43 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 // Read configuration from UI
                 let http_port = ui.get_http_port().parse::<u16>().unwrap_or(80);
                 let https_port = ui.get_https_port().parse::<u16>().unwrap_or(443);
-                let ports = vec![http_port, https_port];
+                let settings = ProxySettings {
+                    cors_enabled: ui.get_cors_enabled(),
+                    https_enabled: ui.get_https_enabled(),
+                    auto_generate_certificates: ui.get_auto_generate_certificates(),
+                };
+
+                server.update_config(settings.proxy_config());
+                persist_proxy_settings(settings);
+
+                let ca_exists = ca.load_ca_info().is_some();
+                if should_prepare_ca(settings, ca_exists) {
+                    match ca.generate_ca_cert() {
+                        Ok(info) => replace_ca_info(&certs_model, info),
+                        Err(error) => {
+                            ui.set_is_permission_error(false);
+                            ui.invoke_show_error(SharedString::from(format!(
+                                "启动代理前生成自签名证书失败: {}",
+                                error
+                            )));
+                            ui.set_proxy_running(false);
+                            return;
+                        }
+                    }
+                }
+
+                let ports = proxy_ports(http_port, https_port, settings.https_enabled);
+                let started_ports = ports.clone();
+                let proxy_running_on_error = proxy_running.clone();
                 
                 *running = true;
                 tokio::spawn(async move {
                     if let Err(e) = server.start(ports).await {
                         eprintln!("Proxy server error: {}", e);
+
+                        if let Ok(mut running) = proxy_running_on_error.lock() {
+                            *running = false;
+                        }
                         
                         // Check if it's a permission error
                         let is_permission_error = if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
@@ -588,7 +674,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                         });
                     }
                 });
-                println!("Proxy started on ports {}, {}", http_port, https_port);
+                println!("Proxy started on ports {:?}", started_ports);
             } else if !enable && *running {
                 proxy_server.stop();
                 *running = false;
@@ -607,6 +693,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn proxy_ports(http_port: u16, https_port: u16, https_enabled: bool) -> Vec<u16> {
+    let mut ports = vec![http_port];
+    if https_enabled {
+        ports.push(https_port);
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+fn should_prepare_ca(settings: ProxySettings, ca_exists: bool) -> bool {
+    settings.https_enabled && settings.auto_generate_certificates && !ca_exists
+}
+
+fn replace_ca_info(model: &Rc<VecModel<CertInfo>>, info: CaInfo) {
+    while model.row_count() > 0 {
+        model.remove(0);
+    }
+
+    model.push(CertInfo {
+        id: SharedString::from(info.id),
+        domain: SharedString::from(info.domain),
+        r#type: SharedString::from(info.type_),
+        issuer: SharedString::from(info.issuer),
+        validity: SharedString::from(info.validity),
+    });
+}
+
 fn update_backend_rules(server: &Arc<ProxyServer>, model: &Rc<VecModel<ProxyRule>>) {
     let mut rules = Vec::new();
     for rule in model.iter() {
@@ -621,7 +735,6 @@ fn update_backend_rules(server: &Arc<ProxyServer>, model: &Rc<VecModel<ProxyRule
     server.update_rules(rules);
 }
 
-/// 配置 macOS 窗口的原生标题栏样式
 fn app_data_dir() -> PathBuf {
     if let Some(mut dir) = dirs::config_dir() {
         dir.push("ovo");
@@ -638,6 +751,50 @@ fn app_data_dir() -> PathBuf {
 
 fn rules_store_path() -> PathBuf {
     app_data_dir().join("rules.json")
+}
+
+fn proxy_settings_path() -> PathBuf {
+    app_data_dir().join("proxy-settings.json")
+}
+
+fn load_proxy_settings() -> ProxySettings {
+    let path = proxy_settings_path();
+    if !path.exists() {
+        return ProxySettings::default();
+    }
+
+    match fs::read_to_string(&path) {
+        Ok(content) => match serde_json::from_str::<ProxySettings>(&content) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("Failed to parse proxy settings {:?}: {}", path, error);
+                ProxySettings::default()
+            }
+        },
+        Err(error) => {
+            eprintln!("Failed to read proxy settings {:?}: {}", path, error);
+            ProxySettings::default()
+        }
+    }
+}
+
+fn persist_proxy_settings(settings: ProxySettings) {
+    let path = proxy_settings_path();
+    if let Some(dir) = path.parent()
+        && let Err(error) = fs::create_dir_all(dir)
+    {
+        eprintln!("Failed to create proxy settings directory {:?}: {}", dir, error);
+        return;
+    }
+
+    match serde_json::to_string_pretty(&settings) {
+        Ok(content) => {
+            if let Err(error) = fs::write(&path, content) {
+                eprintln!("Failed to write proxy settings {:?}: {}", path, error);
+            }
+        }
+        Err(error) => eprintln!("Failed to serialize proxy settings: {}", error),
+    }
 }
 
 fn load_rules_store() -> RuleStore {
@@ -694,11 +851,11 @@ fn persist_rules(model: &Rc<VecModel<ProxyRule>>) {
     let store = RuleStore { rules };
     let path = rules_store_path();
 
-    if let Some(dir) = path.parent() {
-        if let Err(err) = fs::create_dir_all(dir) {
-            eprintln!("Failed to create rules directory {:?}: {}", dir, err);
-            return;
-        }
+    if let Some(dir) = path.parent()
+        && let Err(err) = fs::create_dir_all(dir)
+    {
+        eprintln!("Failed to create rules directory {:?}: {}", dir, err);
+        return;
     }
 
     match serde_json::to_string_pretty(&store) {
@@ -722,22 +879,6 @@ fn is_valid_port(target: &str) -> bool {
         Ok(port) => port != 0,
         Err(_) => false,
     }
-}
-
-#[cfg(target_os = "macos")]
-fn configure_macos_titlebar(ui: &AppWindow) {
-    // use i_slint_backend_winit::winit::platform::macos::WindowExtMacOS;
-
-    ui.window().with_winit_window(|_winit_window| {
-        // 设置标题栏为透明，允许内容延伸到标题栏区域
-        // winit_window.set_titlebar_appears_transparent(true);
-
-        // 隐藏标题文字（但保留按钮）
-        // winit_window.set_title_visibility(false);
-
-        // 允许通过窗口背景拖动（补充自定义标题栏的拖动功能）
-        // winit_window.set_movable_by_window_background(true);
-    });
 }
 
 fn hosts_file_path() -> &'static str {
@@ -811,12 +952,12 @@ async fn send_http_request(
     let mut builder = client.request(req_method.clone(), url);
 
     // Parse and apply custom headers
-    if !headers_json.trim().is_empty() {
-        if let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(headers_json) {
-            for (key, value) in map {
-                if let Some(v) = value.as_str() {
-                    builder = builder.header(&key, v);
-                }
+    if !headers_json.trim().is_empty()
+        && let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(headers_json)
+    {
+        for (key, value) in map {
+            if let Some(v) = value.as_str() {
+                builder = builder.header(&key, v);
             }
         }
     }
@@ -841,4 +982,72 @@ async fn send_http_request(
     let resp_body = response.text().await?;
 
     Ok((status, resp_headers, resp_body))
+}
+
+fn response_markdown(body: &str) -> StyledText {
+    StyledText::from_markdown(body).unwrap_or_else(|error| {
+        eprintln!("Failed to render response as Markdown: {error}");
+        StyledText::from_plain_text(body)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_markdown_renders_supported_markup() {
+        let body = "**成功**：请求已完成";
+
+        assert_eq!(response_markdown(body), StyledText::from_markdown(body).unwrap());
+    }
+
+    #[test]
+    fn response_markdown_falls_back_to_plain_text_for_unsupported_markup() {
+        let body = "# 暂不支持的标题";
+
+        assert_eq!(response_markdown(body), StyledText::from_plain_text(body));
+    }
+
+    #[test]
+    fn proxy_settings_round_trip_all_three_switches() {
+        let settings = ProxySettings {
+            cors_enabled: false,
+            https_enabled: true,
+            auto_generate_certificates: false,
+        };
+
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<ProxySettings>(&json).unwrap(), settings);
+        assert_eq!(
+            serde_json::from_str::<ProxySettings>("{}").unwrap(),
+            ProxySettings::default()
+        );
+    }
+
+    #[test]
+    fn proxy_ports_follow_the_https_switch() {
+        assert_eq!(proxy_ports(8080, 8443, false), vec![8080]);
+        assert_eq!(proxy_ports(8080, 8443, true), vec![8080, 8443]);
+        assert_eq!(proxy_ports(8080, 8080, true), vec![8080]);
+    }
+
+    #[test]
+    fn automatic_certificate_preparation_requires_https_and_a_missing_ca() {
+        let enabled = ProxySettings::default();
+        assert!(should_prepare_ca(enabled, false));
+        assert!(!should_prepare_ca(enabled, true));
+
+        let without_https = ProxySettings {
+            https_enabled: false,
+            ..enabled
+        };
+        assert!(!should_prepare_ca(without_https, false));
+
+        let without_automatic_generation = ProxySettings {
+            auto_generate_certificates: false,
+            ..enabled
+        };
+        assert!(!should_prepare_ca(without_automatic_generation, false));
+    }
 }
