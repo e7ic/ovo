@@ -766,7 +766,8 @@ struct MenuPanelView: View {
     }
 
     private func switchRow(_ title: String, _ detail: String, isOn: Bool, set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
-        Toggle(isOn: Binding(get: { isOn }, set: set)) {
+        // Passing `set` directly crashes the Swift 6.1.2 compiler.
+        Toggle(isOn: Binding(get: { isOn }, set: { set($0) })) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 13, weight: .medium))
                 Text(detail).font(.system(size: 11)).foregroundStyle(MenuColors.muted)
