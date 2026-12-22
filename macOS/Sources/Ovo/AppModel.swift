@@ -643,6 +643,8 @@ final class AppModel: ObservableObject {
         latestServices = services
         checkedRules = Set(unseen)
         reachableRules = Set(reachable)
+        // A save in progress applies these itself. Writing ports now could undo it on disk.
+        guard !isSavingSite else { return }
         applyServices()
     }
 
