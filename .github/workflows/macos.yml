@@ -1,0 +1,27 @@
+name: macOS
+
+on:
+  push:
+    paths: ["macOS/**", ".github/workflows/macos.yml"]
+  pull_request:
+    paths: ["macOS/**", ".github/workflows/macos.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: macOS
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --build-tests
+      - run: swift test --skip-build

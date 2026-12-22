@@ -46,4 +46,24 @@ struct HostsManagementTests {
         model.synchronizeHosts()
         #expect(!model.managedHostsRecords.contains { $0.domain == rule.domain })
     }
+
+    @Test
+    func pausingResumingOrDeletingOneSiteLeavesTheRestReady() async throws {
+        let model = try await previewModel()
+        let rule = try #require(model.rules.first)
+        let others = model.rules.dropFirst()
+        #expect(model.isSystemReady)
+
+        #expect(await model.setSiteEnabled(false, id: rule.id))
+        #expect(!model.hostsNeedSync)
+        #expect(model.isSystemReady && model.isGatewayRunning)
+        #expect(await model.setSiteEnabled(true, id: rule.id))
+        #expect(!model.hostsNeedSync)
+        #expect(model.rules.first { $0.id == rule.id }.map(model.isSiteReady) == true)
+
+        #expect(await model.deleteSite(id: rule.id))
+        #expect(model.hostsNeedSync)
+        #expect(model.isSystemReady && model.isGatewayRunning)
+        #expect(others.allSatisfy(model.isSiteReady))
+    }
 }

@@ -53,6 +53,13 @@ public actor RuleStore {
         rules.first { $0.matches(host: host, scheme: scheme) }
     }
 
+    /// The site for an address, including a paused one so the gateway can explain it.
+    public func route(host: String, scheme: GatewayScheme) -> GatewayRule? {
+        let domain = GatewayRule.normalized(host)
+        let candidates = rules.filter { $0.domain == domain && $0.scheme == scheme }
+        return candidates.first(where: \.isEnabled) ?? candidates.first
+    }
+
     private func persist(_ snapshot: [GatewayRule]) throws {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(

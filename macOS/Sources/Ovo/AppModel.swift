@@ -76,6 +76,7 @@ final class AppModel: ObservableObject {
     private var gateway: HTTPGateway!
     private var hostsSynchronizationTask: Task<Void, Never>?
     private var ruleLoadFailed = false
+    private var activeHTTPSDomains: Set<String> = []
     private var diagnosticTasks: [UUID: Task<SiteDiagnostic, Never>] = [:]
     private var diagnosticTracker = SiteDiagnosticRequestTracker()
 
@@ -105,7 +106,7 @@ final class AppModel: ObservableObject {
 
         gateway = HTTPGateway(
             ruleLookup: { [ruleStore] host, scheme in
-                await ruleStore.matching(host: host, scheme: scheme)
+                await ruleStore.route(host: host, scheme: scheme)
             },
             recordSink: { _ in },
             stateSink: { [weak self] state in
@@ -138,10 +139,18 @@ final class AppModel: ObservableObject {
         rules.contains { $0.isEnabled && $0.scheme == .https }
     }
 
+    /// Everything the running gateway itself needs. Hosts records belong to single
+    /// sites, so a pending one must not keep the other sites from starting.
+    private var canStartGateway: Bool {
+        isPortServiceEnabled && (!requiresHTTPSCertificate || isCertificateTrusted)
+    }
+
+    private var hostsBlockAccess: Bool {
+        hostsReadFailed || managedHostsRecords.contains { $0.status.blocksAccess }
+    }
+
     var isSystemReady: Bool {
-        isPortServiceEnabled
-            && !hostsNeedSync
-            && (!requiresHTTPSCertificate || isCertificateTrusted)
+        canStartGateway && !hostsBlockAccess
     }
 
     func isSiteReady(_ rule: GatewayRule) -> Bool {
@@ -234,10 +243,7 @@ final class AppModel: ObservableObject {
     func completeSystemSetup() {
         guard !isLoadingSites, !isSavingSite, !ruleLoadFailed else { return }
         guard !isPreviewMode else { return }
-        if isGatewayRunning {
-            gateway.stop()
-            gatewayState = .stopped
-        }
+        // Running sites stay available while macOS asks for authorization.
         Task { await startGateway(performSystemSetup: true) }
     }
 
@@ -544,8 +550,6 @@ final class AppModel: ObservableObject {
         do {
             if !isPreviewMode { try await ruleStore.replace(with: updated) }
             let previous = rules
-            let oldHTTPS = Set(previous.filter { $0.isEnabled && $0.scheme == .https }.map(\.domain))
-            let newHTTPS = Set(updated.filter { $0.isEnabled && $0.scheme == .https }.map(\.domain))
             rules = updated
             for oldRule in previous {
                 let current = updated.first { $0.id == oldRule.id }
@@ -556,13 +560,9 @@ final class AppModel: ObservableObject {
                     siteDiagnostics[oldRule.id] = nil
                 }
             }
-            // Existing routes are looked up live. A changed HTTPS name set needs a new identity.
-            if oldHTTPS != newHTTPS, isGatewayRunning, !isPreviewMode {
-                gateway.stop()
-                gatewayState = .stopped
-            }
             errorMessage = nil
             refreshHosts()
+            await renewCertificateIfNeeded()
             return true
         } catch {
             errorMessage = "保存站点失败：\(error.localizedDescription)"
@@ -649,25 +649,22 @@ final class AppModel: ObservableObject {
         savedSessions = (try? await sessionStore.savedSessions()) ?? []
         // A previously opted-in launch can start configured listeners. Installation,
         // certificate trust and Hosts writes still require the explicit setup action.
-        if startGatewayAtLaunch, isSystemReady, !ruleLoadFailed {
+        if startGatewayAtLaunch, canStartGateway, !ruleLoadFailed {
             await startGateway(performSystemSetup: false)
         }
     }
 
     private func startGateway(performSystemSetup: Bool) async {
-        guard !isGatewayRunning, !isSystemSetupWorking else { return }
+        guard performSystemSetup || !isGatewayRunning, !isSystemSetupWorking else { return }
         isSystemSetupWorking = true
         defer { isSystemSetupWorking = false }
 
         do {
             refreshSystemStatus()
-            let httpsDomains = rules
-                .filter { $0.isEnabled && $0.scheme == .https }
-                .map(\.domain)
             if performSystemSetup {
                 let shouldInstallPortService = !isPortServiceEnabled
                 let shouldSynchronizeHosts = hostsNeedSync
-                let shouldTrustCertificate = !httpsDomains.isEmpty && !isCertificateTrusted
+                let shouldTrustCertificate = requiresHTTPSCertificate && !isCertificateTrusted
                 var certificateURL: URL?
                 if shouldTrustCertificate {
                     certificateURL = try await Task.detached { [certificateManager] in
@@ -687,37 +684,20 @@ final class AppModel: ObservableObject {
                 refreshPortServiceStatus()
                 refreshHosts()
                 refreshCertificateStatus()
+                guard !hostsBlockAccess else {
+                    throw SystemSetupError.commandFailed("Hosts 映射尚未同步")
+                }
             }
 
             guard isPortServiceEnabled else {
                 throw SystemSetupError.commandFailed("端口服务未运行，80 或 443 可能已被占用")
             }
-            guard !hostsNeedSync else {
-                throw SystemSetupError.commandFailed("Hosts 映射尚未同步")
-            }
-            guard httpsDomains.isEmpty || isCertificateTrusted else {
+            guard !requiresHTTPSCertificate || isCertificateTrusted else {
                 throw SystemSetupError.commandFailed("HTTPS 根证书尚未受信任")
             }
 
-            let identity: GatewayTLSIdentity?
-            if httpsDomains.isEmpty {
-                identity = nil
-            } else {
-                identity = try await Task.detached { [certificateManager] in
-                    try certificateManager.makeServerIdentity(domains: httpsDomains)
-                }.value
-            }
-
-            updateGatewayOptions()
-            try await gateway.start(
-                httpPort: Self.internalHTTPPort,
-                httpsPort: identity == nil ? nil : Self.internalHTTPSPort,
-                tlsIdentity: identity
-            )
-
+            try await launchGateway()
         } catch {
-            gateway.stop()
-            gatewayState = .stopped
             // Setup can partially succeed. Retain completed work and show the real
             // remaining steps instead of repeating installation on the next attempt.
             refreshSystemStatus()
@@ -726,6 +706,50 @@ final class AppModel: ObservableObject {
             } else {
                 errorMessage = "启动失败：\(error.localizedDescription)"
             }
+        }
+    }
+
+    /// Starts the gateway, or restarts it when its certificate misses a site.
+    /// The new certificate is ready before anything stops, so a failure here
+    /// leaves the running sites as they were.
+    private func launchGateway() async throws {
+        let domains = GatewayPlan.certificateDomains(rules: rules, isCertificateTrusted: isCertificateTrusted)
+        if isGatewayRunning, !GatewayPlan.needsNewCertificate(active: activeHTTPSDomains, required: domains) {
+            return
+        }
+        var identity: GatewayTLSIdentity?
+        if !domains.isEmpty {
+            identity = try await Task.detached { [certificateManager] in
+                try certificateManager.makeServerIdentity(domains: domains.sorted())
+            }.value
+        }
+        if isGatewayRunning { gateway.stop() }
+        updateGatewayOptions()
+        do {
+            try await gateway.start(
+                httpPort: Self.internalHTTPPort,
+                httpsPort: identity == nil ? nil : Self.internalHTTPSPort,
+                tlsIdentity: identity
+            )
+            activeHTTPSDomains = domains
+            gatewayState = .running(port: Self.internalHTTPPort)
+        } catch {
+            gateway.stop()
+            gatewayState = .stopped
+            throw error
+        }
+    }
+
+    /// Adding or renaming an HTTPS site needs a certificate that includes it.
+    /// Signing uses the root that is already trusted, so macOS asks for nothing.
+    private func renewCertificateIfNeeded() async {
+        guard !isPreviewMode, isGatewayRunning, isCertificateTrusted, !isSystemSetupWorking else { return }
+        isSystemSetupWorking = true
+        defer { isSystemSetupWorking = false }
+        do {
+            try await launchGateway()
+        } catch {
+            errorMessage = "站点已保存，但证书没有更新：\(error.localizedDescription)"
         }
     }
 

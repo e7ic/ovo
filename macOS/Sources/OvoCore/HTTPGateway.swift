@@ -30,6 +30,8 @@ public enum GatewayRuntimeError: LocalizedError, Sendable {
 }
 
 public final class HTTPGateway: @unchecked Sendable {
+    /// Returns the site for an address. A paused site is returned too, so the
+    /// gateway can say that it is paused instead of reporting an unknown address.
     public typealias RuleLookup = @Sendable (
         _ host: String,
         _ scheme: GatewayScheme
@@ -47,7 +49,7 @@ public final class HTTPGateway: @unchecked Sendable {
     private let lock = NSLock()
     private let ruleLookup: RuleLookup
     private let recordSink: RecordSink
-    private let stateSink: StateSink
+    private let stateUpdates: AsyncStream<GatewayRuntimeState>.Continuation
     private var listeners: [NWListener] = []
     private var activeConnections: [UUID: HTTPConnectionBridge] = [:]
     private var retainedTLSIdentity: GatewayTLSIdentity?
@@ -61,7 +63,17 @@ public final class HTTPGateway: @unchecked Sendable {
     ) {
         self.ruleLookup = ruleLookup
         self.recordSink = recordSink
-        self.stateSink = stateSink
+        // One consumer delivers states in order. Separate tasks could report an old
+        // `.stopped` after the `.running` of a quick restart.
+        let (states, updates) = AsyncStream.makeStream(of: GatewayRuntimeState.self)
+        stateUpdates = updates
+        Task {
+            for await state in states { await stateSink(state) }
+        }
+    }
+
+    deinit {
+        stateUpdates.finish()
     }
 
     public func updateOptions(_ options: GatewayOptions) {
@@ -98,7 +110,7 @@ public final class HTTPGateway: @unchecked Sendable {
                 return
             }
 
-            Task { await stateSink(.starting) }
+            stateUpdates.yield(.starting)
             let startGate = MultiListenerStartGate(expectedReadyCount: configurations.count)
 
             do {
@@ -112,14 +124,14 @@ public final class HTTPGateway: @unchecked Sendable {
                                 let actualHTTPPort = self.lock.withLock {
                                     self.listeners.first?.port?.rawValue ?? httpPort
                                 }
-                                Task { await self.stateSink(.running(port: actualHTTPPort)) }
+                                self.stateUpdates.yield(.running(port: actualHTTPPort))
                                 startGate.resume(continuation, result: .success(()))
                             }
                         case let .failed(error):
                             let actualPort = listener?.port?.rawValue ?? configuration.port
                             let message = Self.friendlyListenerMessage(error: error, port: actualPort)
-                            Task { await self.stateSink(.failed(message: message)) }
                             self.stop()
+                            self.stateUpdates.yield(.failed(message: message))
                             startGate.resume(
                                 continuation,
                                 result: .failure(GatewayRuntimeError.listenerFailed(message))
@@ -161,7 +173,7 @@ public final class HTTPGateway: @unchecked Sendable {
         }
         current.0.forEach { $0.cancel() }
         current.1.forEach { $0.cancel() }
-        Task { await stateSink(.stopped) }
+        stateUpdates.yield(.stopped)
     }
 
     private func makeConfigurations(
@@ -223,9 +235,9 @@ public final class HTTPGateway: @unchecked Sendable {
     }
 
     private func handle(_ client: NWConnection, scheme: GatewayScheme) {
-        let (sequence, currentOptions): (Int64, GatewayOptions) = lock.withLock {
+        let (sequence, currentOptions, servesHTTPS): (Int64, GatewayOptions, Bool) = lock.withLock {
             nextSequence += 1
-            return (nextSequence, options)
+            return (nextSequence, options, retainedTLSIdentity != nil)
         }
         let connectionID = UUID()
         let bridge = HTTPConnectionBridge(
@@ -234,6 +246,7 @@ public final class HTTPGateway: @unchecked Sendable {
             client: client,
             queue: queue,
             options: currentOptions,
+            servesHTTPS: servesHTTPS,
             ruleLookup: ruleLookup,
             recordSink: recordSink,
             completionSink: { [weak self] in
@@ -260,6 +273,7 @@ public final class HTTPGateway: @unchecked Sendable {
 }
 
 private final class HTTPConnectionBridge: @unchecked Sendable {
+    private static let connectionTimeoutSeconds = 5
     private static let maximumHeadBytes = 64 * 1_024
     private static let headSeparator = Data("\r\n\r\n".utf8)
 
@@ -268,6 +282,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
     private let options: GatewayOptions
+    private let servesHTTPS: Bool
     private let ruleLookup: HTTPGateway.RuleLookup
     private let recordSink: HTTPGateway.RecordSink
     private let completionSink: @Sendable () -> Void
@@ -275,6 +290,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
     private let lock = NSLock()
 
     private var upstream: NWConnection?
+    private var isUpstreamConnected = false
     private var requestData = Data()
     private var responseData = Data()
     private var responseHeadBuffer = Data()
@@ -291,6 +307,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         client: NWConnection,
         queue: DispatchQueue,
         options: GatewayOptions,
+        servesHTTPS: Bool,
         ruleLookup: @escaping HTTPGateway.RuleLookup,
         recordSink: @escaping HTTPGateway.RecordSink,
         completionSink: @escaping @Sendable () -> Void
@@ -300,6 +317,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         self.client = client
         self.queue = queue
         self.options = options
+        self.servesHTTPS = servesHTTPS
         self.ruleLookup = ruleLookup
         self.recordSink = recordSink
         self.completionSink = completionSink
@@ -335,7 +353,7 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
             do {
                 let parsed = try HTTPMessageParser.request(from: self.requestData)
                 self.parsedRequest = parsed
-                Task { await self.connectUpstream(parsed: parsed) }
+                Task { await self.route(parsed) }
             } catch HTTPMessageParserError.incompleteHead {
                 if self.requestData.count >= Self.maximumHeadBytes {
                     self.reject(status: 431, message: "Request headers are too large")
@@ -350,12 +368,34 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
         }
     }
 
-    private func connectUpstream(parsed: ParsedHTTPRequestHead) async {
-        guard let rule = await ruleLookup(parsed.host, scheme), rule.isEnabled else {
-            reject(status: 502, message: "No enabled OVO rule for \(parsed.host)")
+    private func route(_ parsed: ParsedHTTPRequestHead) async {
+        let rule = await ruleLookup(parsed.host, scheme)
+        // Someone who types the bare address over HTTP should still reach an HTTPS site.
+        let secureRule = rule == nil && scheme == .http ? await ruleLookup(parsed.host, .https) : nil
+        queue.async { [self] in
+            if let rule {
+                connectUpstream(parsed: parsed, rule: rule)
+            } else if let secureRule {
+                matchedRule = secureRule
+                if !secureRule.isEnabled {
+                    respond(with: .paused(host: parsed.host), to: parsed)
+                } else if servesHTTPS {
+                    redirectToHTTPS(parsed)
+                } else {
+                    respond(with: .unknown(host: parsed.host), to: parsed)
+                }
+            } else {
+                respond(with: .unknown(host: parsed.host), to: parsed)
+            }
+        }
+    }
+
+    private func connectUpstream(parsed: ParsedHTTPRequestHead, rule: GatewayRule) {
+        matchedRule = rule
+        guard rule.isEnabled else {
+            respond(with: .paused(host: parsed.host), to: parsed)
             return
         }
-        matchedRule = rule
 
         if options.corsOverrideEnabled, parsed.method.uppercased() == "OPTIONS" {
             respondToCORSPreflight()
@@ -367,16 +407,19 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
             return
         }
 
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.connectionTimeout = Self.connectionTimeoutSeconds
         let connection = NWConnection(
             host: NWEndpoint.Host(rule.targetHost),
             port: port,
-            using: .tcp
+            using: NWParameters(tls: nil, tcp: tcpOptions)
         )
         upstream = connection
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection else { return }
             switch state {
             case .ready:
+                self.isUpstreamConnected = true
                 let request = parsed.isProtocolUpgrade
                     ? self.requestData
                     : HTTPMessageParser.replacingConnectionWithClose(in: self.requestData)
@@ -388,8 +431,18 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
                     self.relayClientToUpstream()
                     self.relayUpstreamToClient()
                 })
-            case let .failed(error):
-                self.reject(status: 502, message: "Upstream connection failed: \(error.localizedDescription)")
+            case let .failed(error) where self.isUpstreamConnected:
+                // The response may already be under way, so nothing can be added to it.
+                self.finish(error: error.localizedDescription)
+            case .waiting where !self.isUpstreamConnected, .failed:
+                // A refused connection is reported as `.waiting`, and Network.framework
+                // would keep it there while the browser spins.
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+                self.respond(
+                    with: .waiting(host: parsed.host, target: "\(rule.targetHost):\(rule.targetPort)"),
+                    to: parsed
+                )
             default:
                 break
             }
@@ -494,11 +547,24 @@ private final class HTTPConnectionBridge: @unchecked Sendable {
     private func reject(status: Int, message: String) {
         let body = "OVO Gateway\n\(message)\n"
         let response = "HTTP/1.1 \(status) Error\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        let data = Data(response.utf8)
+        sendFinalResponse(Data(response.utf8), error: message)
+    }
+
+    private func respond(with page: GatewayStatusPage, to request: ParsedHTTPRequestHead) {
+        sendFinalResponse(page.response(to: request), error: page.title)
+    }
+
+    private func redirectToHTTPS(_ request: ParsedHTTPRequestHead) {
+        let path = request.path.hasPrefix("/") ? request.path : "/"
+        let response = "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://\(request.host)\(path)\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        sendFinalResponse(Data(response.utf8), error: nil)
+    }
+
+    private func sendFinalResponse(_ data: Data, error: String?) {
         responseData = data
         downloadedBytes = Int64(data.count)
         client.send(content: data, completion: .contentProcessed { [weak self] _ in
-            self?.finish(error: message)
+            self?.finish(error: error)
         })
     }
 

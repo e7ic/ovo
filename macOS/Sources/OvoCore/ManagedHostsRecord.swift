@@ -14,6 +14,11 @@ public struct ManagedHostsRecord: Identifiable, Equatable, Sendable {
         public var needsSync: Bool {
             self == .pendingAdd || self == .pendingUpdate || self == .pendingRemoval
         }
+
+        /// A leftover record only needs cleanup; it never keeps a site from working.
+        public var blocksAccess: Bool {
+            self == .pendingAdd || self == .pendingUpdate
+        }
     }
 
     public var id: String { domain }
@@ -36,9 +41,11 @@ public struct ManagedHostsRecord: Identifiable, Equatable, Sendable {
         return Set(rules.map(\.domain)).union(managed.keys).sorted().map { domain in
             let rule = rules.first { $0.domain == domain }
             let addresses = (managed[domain] ?? []).sorted()
-            let desired = rule.map { $0.isEnabled && $0.managesHosts } ?? false
+            // Pausing keeps an existing mapping, so it never needs authorization.
+            // A paused site that has no mapping gets one when it is resumed.
+            let isPausedWithoutMapping = rule?.isEnabled == false && addresses.isEmpty
             let status: Status
-            if desired {
+            if rule?.managesHosts == true, !isPausedWithoutMapping {
                 status = addresses.isEmpty ? .pendingAdd : addresses == ["127.0.0.1"] ? .synced : .pendingUpdate
             } else if !addresses.isEmpty {
                 status = .pendingRemoval

@@ -86,7 +86,8 @@ private final class RawTCPBridge: @unchecked Sendable {
             case .ready:
                 relay(from: client, to: upstream)
                 relay(from: upstream, to: client)
-            case .failed:
+            // `.waiting` is how a refused connection appears when OVO is not running.
+            case .waiting, .failed:
                 finish()
             default:
                 break

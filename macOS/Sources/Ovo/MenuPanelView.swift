@@ -117,7 +117,7 @@ struct MenuPanelView: View {
                         if await model.deleteSite(id: rule.id) {
                             session.clearDraft(for: rule.id)
                             session.selection = model.hostsNeedSync ? .hosts : nil
-                            session.notice = model.hostsNeedSync ? "站点已移除，请同步 OVO 的域名记录。" : "站点已删除。"
+                            session.notice = model.hostsNeedSync ? "站点已删除，其他站点不受影响。它的域名记录可以稍后清理。" : "站点已删除。"
                         }
                         deleteCandidate = nil
                     }
@@ -125,7 +125,7 @@ struct MenuPanelView: View {
             }
             Button("保留站点", role: .cancel) { deleteCandidate = nil }
         } message: {
-            Text("会移除站点配置。存在本机域名记录时，需要在 Hosts 记录中应用删除。")
+            Text("只移除这个站点，其他站点不受影响。本机的域名记录可以稍后在 Hosts 记录中清理。")
         }
     }
 
@@ -424,7 +424,7 @@ struct MenuPanelView: View {
                                 .buttonStyle(MenuActionStyle(primary: false))
                         }
                         if !rule.isEnabled {
-                            infoNote("站点已暂停，配置为你保留。恢复后继续使用。", icon: .pause)
+                            infoNote("站点已暂停，浏览器会显示暂停说明。恢复后立即可用，不需要授权。", icon: .pause)
                         }
                     } else {
                         Text("给正在运行的本地服务，一个好记的地址。")

@@ -38,7 +38,7 @@ public enum HostsFileReader {
     }
 
     public static func managedBlock(for rules: [GatewayRule]) -> String {
-        let domains = Set(rules.filter { $0.isEnabled && $0.managesHosts }.map(\.domain)).sorted()
+        let domains = Set(rules.filter(\.managesHosts).map(\.domain)).sorted()
         guard !domains.isEmpty else { return "" }
 
         let lines = domains.map { "127.0.0.1 \($0)" }.joined(separator: "\n")
