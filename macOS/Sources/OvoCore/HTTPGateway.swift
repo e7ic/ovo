@@ -50,6 +50,8 @@ public final class HTTPGateway: @unchecked Sendable {
     private let ruleLookup: RuleLookup
     private let recordSink: RecordSink
     private let stateUpdates: AsyncStream<GatewayRuntimeState>.Continuation
+    /// Counts listeners that still hold their port. Cancelling is asynchronous.
+    private let openListeners = DispatchGroup()
     private var listeners: [NWListener] = []
     private var activeConnections: [UUID: HTTPConnectionBridge] = [:]
     private var retainedTLSIdentity: GatewayTLSIdentity?
@@ -91,6 +93,7 @@ public final class HTTPGateway: @unchecked Sendable {
         httpsPort: UInt16?,
         tlsIdentity: GatewayTLSIdentity?
     ) async throws {
+        if lock.withLock({ listeners.isEmpty }) { await waitForReleasedPorts() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let configurations: [ListenerConfiguration]
             do {
@@ -116,7 +119,8 @@ public final class HTTPGateway: @unchecked Sendable {
             do {
                 let newListeners = try configurations.map { configuration in
                     let listener = try NWListener(using: configuration.parameters)
-                    listener.stateUpdateHandler = { [weak self, weak listener] state in
+                    listener.stateUpdateHandler = { [weak self, weak listener, openListeners] state in
+                        if case .cancelled = state { openListeners.leave() }
                         guard let self else { return }
                         switch state {
                         case .ready:
@@ -128,7 +132,7 @@ public final class HTTPGateway: @unchecked Sendable {
                                 startGate.resume(continuation, result: .success(()))
                             }
                         case let .failed(error):
-                            let actualPort = listener?.port?.rawValue ?? configuration.port
+                            let actualPort = configuration.port == 0 ? listener?.port?.rawValue ?? 0 : configuration.port
                             let message = Self.friendlyListenerMessage(error: error, port: actualPort)
                             self.stop()
                             self.stateUpdates.yield(.failed(message: message))
@@ -136,8 +140,6 @@ public final class HTTPGateway: @unchecked Sendable {
                                 continuation,
                                 result: .failure(GatewayRuntimeError.listenerFailed(message))
                             )
-                        case .cancelled:
-                            break
                         default:
                             break
                         }
@@ -152,7 +154,10 @@ public final class HTTPGateway: @unchecked Sendable {
                     listeners = newListeners
                     retainedTLSIdentity = tlsIdentity
                 }
-                newListeners.forEach { $0.start(queue: queue) }
+                newListeners.forEach {
+                    openListeners.enter()
+                    $0.start(queue: queue)
+                }
             } catch {
                 lock.withLock {
                     listeners = []
@@ -174,6 +179,15 @@ public final class HTTPGateway: @unchecked Sendable {
         current.0.forEach { $0.cancel() }
         current.1.forEach { $0.cancel() }
         stateUpdates.yield(.stopped)
+    }
+
+    /// A restart on the same port fails while the previous listener is closing.
+    private func waitForReleasedPorts() async {
+        let gate = MultiListenerStartGate(expectedReadyCount: 1)
+        try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            openListeners.notify(queue: queue) { gate.resume(continuation, result: .success(())) }
+            queue.asyncAfter(deadline: .now() + 2) { gate.resume(continuation, result: .success(())) }
+        }
     }
 
     private func makeConfigurations(

@@ -165,8 +165,13 @@ struct GatewayAnswerTests {
         defer { gateway.stop() }
         try await gateway.start(port: port)
         for _ in 0..<5 {
+            // An idle browser connection must not keep the port busy.
+            let idle = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+            idle.start(queue: .global())
+            try await Task.sleep(nanoseconds: 20_000_000)
             gateway.stop()
             try await gateway.start(port: port)
+            idle.cancel()
         }
         #expect(try await exchange(port: port, host: "x.test", headers: "").hasPrefix("HTTP/1.1 404"))
         let cycle: [GatewayRuntimeState] = [.starting, .running(port: port)]
